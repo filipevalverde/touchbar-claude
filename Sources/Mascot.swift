@@ -32,6 +32,12 @@ struct Scene {
     var options: [String] = []   // choice-card answers, drawn as pills (display only)
     var sleep: Double = -1       // seconds since he started nodding off (Touch Bar dimming); < 0 awake
     var wake: Double = -1        // seconds since he woke up, during the wake-up animation; < 0 otherwise
+    var seed: Int = 0            // picks which idle acts he does; new each time his mood changes
+    var hour: Int = 12           // local hour, for time-of-day acts and the plant
+    var tool = ""                // working: the tool Claude is running right now ("" = thinking)
+    var prevTool = ""            // the one before, so he can blend from one activity to the next
+    var toolT: Double = 99       // seconds since the tool changed
+    var ideaIntro = false        // done: finished while thinking, so a lightbulb moment comes first
 }
 
 // MARK: - Geometry & palette
@@ -73,6 +79,13 @@ private enum C {
     static let ink = rgb(0x1E1E1E)
     static let flagDark = rgb(0x4A4A4A)   // visible on the black Touch Bar
     static let paper = rgb(0xF4F1EA)
+    static let leaf = rgb(0x7CC46B)
+    static let leafDark = rgb(0x4E9A45)
+    static let pot = rgb(0xB46A4C)
+    static let pink = rgb(0xF08FB8)
+    static let coffee = rgb(0x6B4430)
+    static let lens = rgb(0x15151A)
+    static let bug = rgb(0x6FB7E8)
     static let cap = rgb(0x5B7FD6)        // nightcap
     static let capDark = rgb(0x4767B8)    // its stripe
     static let confetti: [CGColor] = [0xD97757, 0xF2C14E, 0x6FB7E8, 0x8BD17C, 0xE86FA8, 0xF4F1EA].map(rgb)
@@ -140,11 +153,9 @@ private func power3InOut(_ x: Double) -> Double { x < 0.5 ? 4 * x * x * x : 1 - 
 private func sineOut(_ x: Double) -> Double { sin(x * .pi / 2) }
 private func power1InOut(_ x: Double) -> Double { power2InOut(x) * 0.5 + x * 0.5 }
 
-private func idlePose(_ t: Double) -> Pose {
+/// One look-around-and-walk half of the idle routine, u seconds in, heading right (or back left).
+private func halfPose(_ u: Double, goingBack: Bool, t: Double) -> Pose {
     var p = Pose()
-    let lt = fmod(t, idleLoop)
-    let goingBack = lt >= idleHalf
-    let u = goingBack ? lt - idleHalf : lt        // time within this half
     let dir: CGFloat = goingBack ? -1 : 1         // walking direction for this half
     let startX: CGFloat = goingBack ? walkDistance : 0
     p.gx = startX
@@ -204,6 +215,392 @@ private func idlePose(_ t: Double) -> Pose {
     } else {
         p.gx = startX + dir * walkDistance
         breathe(&p, w - walkDuration)
+        blink(&p, t)
+    }
+    return p
+}
+
+// MARK: - Working activities (what he does depends on the tool Claude is running)
+
+enum Activity { case thinking, edit, read, search, bash, web, agent, plan, tool }
+
+func activity(for tool: String) -> Activity {
+    switch tool {
+    case "": return .thinking
+    case "Edit", "MultiEdit", "Write", "NotebookEdit": return .edit
+    case "Read": return .read
+    case "Grep", "Glob", "LS", "ToolSearch": return .search
+    case "Bash", "BashOutput", "KillShell": return .bash
+    case "WebFetch", "WebSearch": return .web
+    case "Task", "Agent": return .agent
+    case "TodoWrite": return .plan
+    default: return tool.hasSuffix("update_plan") ? .plan : .tool
+    }
+}
+
+private func activityPose(_ a: Activity, _ t: Double) -> Pose {
+    switch a {
+    case .edit, .agent: return workingPose(t)
+    case .thinking: return thinkPose(t)
+    case .read: return readPose(t)
+    case .search: return searchPose(t)
+    case .bash: return bashPose(t)
+    case .web: return webPose(t)
+    case .plan: return planPose(t)
+    case .tool: return toolPose(t)
+    }
+}
+
+/// Hand up by his cheek, eyes up, a little scratch now and then, and an "idea!" every few seconds.
+private func thinkPose(_ t: Double) -> Pose {
+    var p = Pose()
+    breathe(&p, t); blink(&p, t)
+    p.rArm.dy = CGFloat(-14 + sin(t * 2)); p.rArm.dx = 2; p.rArm.rot = -15
+    let u = fmod(t, 5)
+    if u > 1.6 && u < 2.2 { p.rArm.dy += CGFloat(2 * sin(t * 30)) }       // scratches his head
+    p.eyeDX = CGFloat(3 * cos(t * 0.7)); p.eyeDY = -3
+    return p
+}
+
+/// The lightbulb moment that ends a think, just before "Done!".
+let ideaDuration = 1.0
+private func ideaPose(_ t: Double) -> Pose {
+    var p = thinkPose(0.3)
+    p.blink = 1.2; p.eyeDY = -4; p.eyeDX = 2                            // eyes wide: got it!
+    p.gy = CGFloat(-4 * sin(.pi * seg(t, 0.05, 0.4)))                    // a little hop
+    return p
+}
+
+/// Time on the Done celebration's own clock (it starts after the lightbulb moment, if any).
+private func doneTime(_ sc: Scene) -> Double { sc.t - (sc.ideaIntro ? ideaDuration : 0) }
+
+private func readPose(_ t: Double) -> Pose {
+    var p = Pose()
+    breathe(&p, t); blink(&p, t)
+    p.eyeDY = 3; p.eyeDX = CGFloat(3 * sin(t * 2.6))
+    p.lArm.dx = -3; p.rArm.dx = 3; p.lArm.dy = 4; p.rArm.dy = 4
+    return p
+}
+
+/// Sweeps a magnifying glass across, eyes following; "found it!" now and then.
+private func searchPose(_ t: Double) -> Pose {
+    var p = Pose()
+    breathe(&p, t); blink(&p, t)
+    let sweep = sin(t * 1.6)
+    p.rArm.dx = CGFloat(6 + 6 * sweep); p.rArm.dy = CGFloat(-1 + 3 * cos(t * 3.2)); p.rArm.rot = CGFloat(-12 * sweep)
+    p.eyeDX = CGFloat(2 + 3 * sweep); p.eyeDY = 1
+    lean(&p, 0.25 * sweep)
+    if fmod(t, 4.5) > 4.0 { p.eyes = .happy }
+    return p
+}
+
+/// Typing on a tiny laptop, eyes on the screen.
+private func bashPose(_ t: Double) -> Pose {
+    var p = Pose()
+    breathe(&p, t)
+    p.eyes = .focused; p.eyeDY = 3
+    p.lArm.dy = CGFloat(6 - 3 * max(0, sin(t * 18))); p.rArm.dy = CGFloat(6 - 3 * max(0, sin(t * 18 + .pi)))
+    p.lArm.dx = 3; p.rArm.dx = -3
+    return p
+}
+
+/// Looks around through binoculars.
+private func webPose(_ t: Double) -> Pose {
+    var p = Pose()
+    breathe(&p, t)
+    let look = sin(t * 0.9)
+    lean(&p, 0.4 * look)
+    p.lArm.dy = -6; p.rArm.dy = -6                                       // holding them up
+    return p
+}
+
+/// Ticks boxes on a clipboard, pencil moving.
+private func planPose(_ t: Double) -> Pose {
+    var p = Pose()
+    breathe(&p, t); blink(&p, t)
+    p.eyeDY = 3; p.eyeDX = -1
+    let writing = fmod(t, 1.5) < 0.6
+    p.rArm.dx = -2; p.rArm.dy = CGFloat(4 + (writing ? 2 * sin(t * 14) : 0)); p.rArm.rot = -8
+    return p
+}
+
+/// Twists a wrench.
+private func toolPose(_ t: Double) -> Pose {
+    var p = Pose()
+    breathe(&p, t); blink(&p, t)
+    p.eyes = .focused; p.eyeDX = 3
+    p.rArm.dy = -4; p.rArm.rot = CGFloat(-20 + 25 * sin(t * 6))
+    p.bodyRot = CGFloat(1.2 * sin(t * 6))
+    return p
+}
+
+// MARK: - Idle acts
+//
+// The idle routine alternates "act slots" with look-and-walk halves:
+//   [slot at left] [walk right] [slot at right] [walk back] ...
+// In a slot he usually does an act (or just breathes); some walks are swapped for a moonwalk,
+// a butterfly chase or a ball kick, which end where a normal walk would. Everything is a pure
+// function of time, like the rest of his animation, so it stays smooth and repeatable.
+
+enum IdleAct { case stretch, wave, dance, pushups, watch, coffee, juggle, book, sneeze, bubblegum, shades, nightYawn, water }
+enum IdleWalk { case normal, moonwalk, chaseBug, kickBall }
+
+private let actSlot = 4.6
+private let idleCycleHalf = actSlot + idleHalf
+private let variantDuration = lookDuration + walkDuration     // a fancy walk replaces look + walk
+
+private func actDuration(_ a: IdleAct) -> Double {
+    switch a {
+    case .stretch: return 2.8
+    case .wave: return 2.6
+    case .dance: return 3.6
+    case .pushups: return 3.9
+    case .watch: return 2.8
+    case .coffee: return 3.8
+    case .juggle: return 4.2
+    case .book: return 4.4
+    case .sneeze: return 2.4
+    case .bubblegum: return 4.0
+    case .shades: return 4.0
+    case .nightYawn: return 3.2
+    case .water: return 3.6
+    }
+}
+
+/// The act for slot n, before the "no repeats" rule.
+private func rawAct(_ n: Int, seed: Int, hour: Int, roll: inout LCG) -> IdleAct? {
+    guard n > 0, roll.next() < 0.75 else { return nil }       // first slot after a change stays calm
+    var pool: [(IdleAct, Double)] = [
+        (.stretch, 1), (.wave, 1), (.dance, 1), (.pushups, 0.7), (.watch, 1),
+        (.coffee, hour >= 5 && hour < 11 ? 3 : 0.8),          // morning coffee
+        (.juggle, 1), (.book, 1), (.sneeze, 0.6), (.bubblegum, 0.8)]
+    if hour >= 12 && hour < 17 { pool.append((.shades, 1.5)) }     // afternoon shades
+    if hour >= 23 || hour < 5 { pool.append((.nightYawn, 2.5)) }   // late-night yawns
+    if n % 2 == 1 { pool.append((.water, 1.2)) }                    // the plant is at the right end
+    let total = pool.reduce(0) { $0 + $1.1 }
+    var pick = roll.next() * total
+    for (a, w) in pool { pick -= w; if pick <= 0 { return a } }
+    return pool.last?.0
+}
+
+private struct IdlePlan { var act: IdleAct?; var walk: IdleWalk }
+
+/// For previews (and checking the drawings): force an act or a walk. nil = normal random routine.
+var idlePreviewAct: IdleAct?
+var idlePreviewWalk: IdleWalk?
+
+private func idlePlan(_ n: Int, seed: Int, hour: Int) -> IdlePlan {
+    if idlePreviewAct != nil || idlePreviewWalk != nil {
+        return IdlePlan(act: idlePreviewAct, walk: idlePreviewWalk ?? .normal)
+    }
+    var roll = LCG(seed &* 31 &+ n &* 977)
+    var act = rawAct(n, seed: seed, hour: hour, roll: &roll)
+    if n > 0, act != nil {
+        var prev = LCG(seed &* 31 &+ (n - 1) &* 977)
+        if rawAct(n - 1, seed: seed, hour: hour, roll: &prev) == act { act = rawAct(n, seed: seed, hour: hour, roll: &roll) }
+    }
+    let w = roll.next()
+    var walk = IdleWalk.normal
+    if n % 2 == 1 { if w < 0.18 { walk = .moonwalk } else if w < 0.32 { walk = .chaseBug } }   // walking back
+    else if n > 0 { if w < 0.16 { walk = .kickBall } else if w < 0.30 { walk = .chaseBug } }   // walking out
+    return IdlePlan(act: act, walk: walk)
+}
+
+/// Everything the renderer needs for one idle frame.
+private struct IdleFrame {
+    var pose = Pose()
+    var act: IdleAct?
+    var actT = 0.0
+    var walk = IdleWalk.normal
+    var walkT = 0.0
+    var startX: CGFloat = 0
+    var dir: CGFloat = 1
+}
+
+private func idleFrame(_ t: Double, seed: Int, hour: Int) -> IdleFrame {
+    let n = Int(floor(max(0, t) / idleCycleHalf))
+    let u = max(0, t) - Double(n) * idleCycleHalf
+    let goingBack = n % 2 == 1
+    var f = IdleFrame()
+    f.startX = goingBack ? walkDistance : 0
+    f.dir = goingBack ? -1 : 1
+    let plan = idlePlan(n, seed: seed, hour: hour)
+    if u < actSlot {
+        if let a = plan.act, u < actDuration(a) {
+            f.act = a; f.actT = u
+            f.pose = actPose(a, u, t: t)
+        } else {
+            breathe(&f.pose, u); blink(&f.pose, t)
+        }
+        f.pose.gx += f.startX
+        return f
+    }
+    let v = u - actSlot
+    if plan.walk != .normal, v >= restDuration, v < restDuration + variantDuration {
+        f.walk = plan.walk; f.walkT = v - restDuration
+        f.pose = walkVariantPose(plan.walk, f.walkT, from: f.startX, dir: f.dir, t: t)
+        return f
+    }
+    f.pose = halfPose(v, goingBack: goingBack, t: t)
+    return f
+}
+
+/// 0 → 1 over [0, inEnd], holds, then 1 → 0 over [outStart, outEnd], eased.
+private func env(_ x: Double, _ inEnd: Double, _ outStart: Double, _ outEnd: Double) -> Double {
+    min(power2InOut(seg(x, 0, inEnd)), 1 - power2InOut(seg(x, outStart, outEnd)))
+}
+
+private func actPose(_ a: IdleAct, _ x: Double, t: Double) -> Pose {
+    var p = Pose()
+    breathe(&p, x)
+    blink(&p, t)
+    switch a {
+    case .stretch:                                    // arms up high, a wiggle, eyes squeezed
+        let k = env(x, 0.6, 1.9, 2.5)
+        p.lArm.dy = CGFloat(-12 * k); p.rArm.dy = p.lArm.dy
+        p.lArm.rot = CGFloat(38 * k); p.rArm.rot = CGFloat(-38 * k)
+        let wig = CGFloat(3 * k * sin(x * 16))
+        p.lArm.dx = -wig; p.rArm.dx = wig
+        p.bodySY = 1 + CGFloat(0.06 * k); p.bodyDY = CGFloat(-2 * k)
+        p.blink = CGFloat(lerp(1, 0.15, k))
+    case .wave:                                       // faces you, waves one arm, happy eyes
+        let k = env(x, 0.4, 2.1, 2.6)
+        p.rArm.dy = CGFloat(-24 * k); p.rArm.dx = CGFloat(5 * k)
+        p.rArm.rot = CGFloat(-25 * k + 22 * k * sin(x * 11))
+        p.bodyRot = CGFloat(1.5 * k * sin(x * 5.5))
+        if x > 0.5 && x < 2.1 { p.eyes = .happy }
+    case .dance:                                      // side-steps, bounce, arms on the beat
+        let e = env(x, 0.3, 3.2, 3.6)
+        let b = x * 2 * .pi * 1.5
+        p.gy = CGFloat(-4 * abs(sin(b)) * e)
+        p.gx = CGFloat(4 * sin(b / 2) * e)
+        p.bodyDX = CGFloat(4 * sin(b / 2) * e)
+        p.bodyRot = CGFloat(4 * sin(b / 2) * e)
+        p.lArm.dy = CGFloat(-12 * max(0, sin(b)) * e); p.rArm.dy = CGFloat(-12 * max(0, -sin(b)) * e)
+        if e > 0.3 { p.eyes = .happy }
+    case .pushups:                                    // down onto his hands, three wobbly reps
+        let down = env(x, 0.5, 3.3, 3.9)
+        let rep = x > 0.6 && x < 3.2 ? pow(sin((x - 0.6) / 2.6 * 3 * .pi), 2) : 0
+        p.bodyDY = CGFloat(16 * down + 6 * rep)
+        for i in 0..<4 { p.legSY[i] = CGFloat(lerp(1, 0.4, down)) }
+        let armDown = CGFloat(26 * down - 6 * rep)
+        p.lArm.dy = armDown; p.rArm.dy = armDown
+        p.lArm.dx = CGFloat(-5 * down); p.rArm.dx = CGFloat(5 * down)
+        p.bodyRot = CGFloat(1.5 * sin(x * 9) * down)
+        if down > 0.5 { p.eyes = .focused }
+    case .watch:                                      // raises his wrist, looks, nods, "oh!"
+        let k = env(x, 0.45, 2.2, 2.8)
+        p.rArm.dy = CGFloat(-12 * k); p.rArm.dx = CGFloat(4 * k); p.rArm.rot = CGFloat(-30 * k)
+        p.eyeDX = CGFloat(4 * k); p.eyeDY = CGFloat(2 * k)
+        if x > 1.3 && x < 1.55 { p.bodyDY += 2 }
+        if x > 1.6 && x < 2.1 { p.blink = 1; p.eyeDY = CGFloat(-1 * k) }
+    case .coffee:                                     // holds a mug, sips with eyes closed, happy
+        let hold = env(x, 0.4, 3.3, 3.8)
+        let sip = x > 1.0 && x < 2.3 ? sin(.pi * seg(x, 1.0, 2.3)) : 0
+        p.rArm.dy = CGFloat(-4 * hold - 10 * sip); p.rArm.dx = CGFloat(2 * hold - 6 * sip)
+        p.rArm.rot = CGFloat(-10 * hold + 20 * sip)
+        p.eyeDX = CGFloat(3 * hold)
+        if sip > 0.3 { p.blink = 0.15 }
+        if x > 2.3 && x < 3.2 { p.eyes = .happy }
+    case .juggle:                                     // hands bob in turn, eyes on the balls
+        let e = env(x, 0.3, 3.9, 4.2)
+        let b = x * 2 * .pi * 1.8
+        p.lArm.dy = CGFloat((-6 * max(0, sin(b)) - 4) * e); p.rArm.dy = CGFloat((-6 * max(0, -sin(b)) - 4) * e)
+        p.lArm.dx = CGFloat(-3 * e); p.rArm.dx = CGFloat(3 * e)
+        p.eyeDY = CGFloat(-3 * e); p.eyeDX = CGFloat(3 * sin(x * 2 * .pi * 0.9) * e)
+    case .book:                                       // eyes down, scanning the lines
+        let k = env(x, 0.4, 3.9, 4.4)
+        p.eyeDY = CGFloat(3 * k); p.eyeDX = CGFloat(3 * sin(x * 2.6) * k)
+        p.lArm.dx = CGFloat(-3 * k); p.rArm.dx = CGFloat(3 * k)
+        p.lArm.dy = CGFloat(4 * k); p.rArm.dy = p.lArm.dy
+        if x > 2.1 && x < 2.35 { p.blink = 0.15 }
+    case .sneeze:                                     // wind-up... ACHOO, then shakes it off
+        let wind = power2InOut(seg(x, 0.1, 1.0))
+        var rot = 0.0
+        if x < 1.0 { rot = -4 * wind }
+        else if x < 1.18 { rot = lerp(-4, 5, power2Out(seg(x, 1.0, 1.1))) }
+        else {                                            // springs back with a little wobble
+            let k = seg(x, 1.18, 2.0)
+            rot = 5 * (1 - power2Out(k)) * cos(k * 2.6 * .pi)
+        }
+        p.bodyRot = CGFloat(rot)
+        p.bodyDX = CGFloat(rot * 0.25)                     // mostly a nod forward, barely a shove
+        p.bodyDY += CGFloat(x >= 1.0 && x < 1.3 ? 2 * sin(.pi * seg(x, 1.0, 1.3)) : 0)
+        p.bodyDY = CGFloat(-abs(rot) * 0.3 + (x < 1.0 ? 0.8 * sin(x * 30) * wind : 0))
+        if x < 1.0 { p.blink = CGFloat(lerp(1, 0.25, wind)) } else if x < 1.5 { p.blink = 0.1 } else { p.blink = 1 }
+    case .bubblegum:                                  // concentrates, the bubble grows... pop
+        if x < 2.7 { p.eyes = .focused; p.eyeDY = -1 }
+        if x >= 2.7 && x < 3.0 { p.blink = 1.25 }
+        if x >= 2.7 { p.bodyDY += CGFloat(-3 * sin(.pi * seg(x, 2.7, 3.1))) }
+    case .shades:                                     // puts on sunglasses, cool lean and bob
+        let k = env(x, 0.4, 3.4, 4.0)
+        lean(&p, 0.35 * k)
+        p.gy = CGFloat(-1.5 * abs(sin(x * 2 * .pi * 1.2)) * k)
+    case .nightYawn:                                  // a big late-night yawn, then shakes it off
+        let yk = seg(x, 0.5, 1.8)
+        let yawn = yk > 0 && yk < 1 ? sin(.pi * yk) : 0
+        p.bodySY = 1 + CGFloat(0.08 * yawn); p.bodyDY = CGFloat(-4 * yawn)
+        p.lArm.dy = CGFloat(-7 * yawn); p.rArm.dy = p.lArm.dy
+        p.lArm.rot = CGFloat(25 * yawn); p.rArm.rot = CGFloat(-25 * yawn)
+        if x < 0.5 { p.blink = CGFloat(lerp(1, 0.5, seg(x, 0, 0.5))) }
+        else if x < 1.8 { p.blink = 0.12 }
+        else { p.blink = CGFloat(lerp(0.5, 1, seg(x, 2.4, 3.0))) }
+        if x > 2.0 && x < 2.6 { p.bodyRot = CGFloat(3 * sin((x - 2.0) * 25)) }
+    case .water:                                      // tips a watering can over the plant
+        let k = env(x, 0.5, 3.0, 3.6)
+        let pour = x > 1.0 && x < 2.7 ? power2InOut(seg(x, 1.0, 1.3)) * (1 - power2InOut(seg(x, 2.4, 2.7))) : 0
+        p.rArm.dx = CGFloat(6 * k); p.rArm.dy = CGFloat(-6 * k)
+        p.rArm.rot = CGFloat(-10 * k + 28 * pour)
+        p.eyeDX = CGFloat(4 * k); p.eyeDY = CGFloat(2 * pour)
+        if x > 2.8 && x < 3.4 { p.eyes = .happy }
+    }
+    return p
+}
+
+/// Alternating steps, like his normal walk, faded in and out by `ease`.
+private func stepLegs(_ p: inout Pose, _ w: Double, ease: Double) {
+    p.legHipPivot = true
+    let phase = w / 0.26 * 2 * .pi
+    p.bodyDY += CGFloat(1.5 * abs(sin(phase)) * ease)
+    for i in 0..<4 {
+        let up = sin(phase + (i % 2 == 0 ? 0 : .pi)) > 0.15 ? 6.0 : 0.0
+        p.legLift[i] = CGFloat(up * ease)
+    }
+}
+
+private func walkVariantPose(_ v: IdleWalk, _ w: Double, from x0: CGFloat, dir: CGFloat, t: Double) -> Pose {
+    var p = Pose()
+    let D = variantDuration
+    switch v {
+    case .normal:
+        break
+    case .moonwalk:                                   // faces where he came from and glides backwards
+        p.gx = x0 + dir * walkDistance * CGFloat(power1InOut(seg(w, 0.5, D - 0.5)))
+        let e = min(seg(w, 0.3, 0.6), 1 - seg(w, D - 0.6, D - 0.3))
+        let ph = w * 2 * .pi * 1.6
+        for i in 0..<4 { p.legSY[i] = 1 - CGFloat(0.3 * e * max(0, sin(ph + (i % 2 == 0 ? 0 : .pi)))) }
+        p.eyeDX = -4 * dir * CGFloat(min(1, seg(w, 0, 0.3)))
+        p.bodyRot = -3 * dir * CGFloat(e)
+        p.lArm.dy = CGFloat(-3 * sin(ph) * e); p.rArm.dy = CGFloat(3 * sin(ph) * e)
+        blink(&p, t)
+        if w > D - 0.5 { p.eyes = .happy }
+    case .chaseBug:                                   // watches a butterfly, then follows it
+        p.gx = x0 + dir * walkDistance * CGFloat(power1InOut(seg(w, 0.9, D - 0.4)))
+        stepLegs(&p, w, ease: min(seg(w, 0.9, 1.1), 1 - seg(w, D - 0.6, D - 0.4)))
+        p.eyeDY = -3; p.eyeDX = 4 * dir
+        blink(&p, t)
+    case .kickBall:                                   // wind-up, boot, then trots after it
+        if w < 0.5 { p.bodyRot = -4 * dir * CGFloat(power2Out(seg(w, 0.1, 0.5))) }
+        else if w < 0.8 {
+            let k = sin(.pi * seg(w, 0.5, 0.8))
+            p.bodyRot = 5 * dir * CGFloat(k)
+            p.legHipPivot = true
+            p.legRot[dir > 0 ? 3 : 0] = -35 * dir * CGFloat(k)
+        }
+        p.gx = x0 + dir * walkDistance * CGFloat(power1InOut(seg(w, 0.9, D - 0.4)))
+        if w >= 0.9 { stepLegs(&p, w, ease: min(seg(w, 0.9, 1.1), 1 - seg(w, D - 0.6, D - 0.4))) }
+        p.eyeDX = 4 * dir
+        if w > 0.8 && w < 1.6 { p.eyes = .happy }
         blink(&p, t)
     }
     return p
@@ -367,21 +764,27 @@ private let sleepTop: CGFloat = -63     // room above his head for the nightcap 
 
 private func viewTop(_ sc: Scene) -> CGFloat {
     let awake = awakeTop(sc)
-    if sc.sleep >= 0 { return CGFloat(lerp(Double(awake), Double(min(awake, sleepTop)), power2InOut(seg(sc.sleep, 0.1, 0.8)))) }
-    if sc.wake >= 0 { return CGFloat(lerp(Double(min(awake, sleepTop)), Double(awake), power2InOut(seg(sc.wake, 0.3, sleepWakeDuration)))) }
+    if sc.sleep >= 0 {
+        // Zoom out for the cap only once he's walked home.
+        let walk = sc.mood == .idle ? walkHomeDuration(idleFrame(sc.t, seed: sc.seed, hour: sc.hour).pose.gx) : 0
+        return CGFloat(lerp(Double(awake), Double(min(awake, sleepTop)), power2InOut(seg(sc.sleep - walk, 0.1, 0.8))))
+    }
+    if sc.wake >= 0 { return CGFloat(lerp(Double(min(awake, sleepTop)), Double(awake), power2InOut(seg(sc.wake, 0.85, sleepWakeDuration)))) }
     return awake
 }
 
 private func awakeTop(_ sc: Scene) -> CGFloat {
     guard sc.mood == .done else { return G.viewTop }
     let celebrateTop: CGFloat = -80     // room for the reaching hand and the confetti
-    if sc.t <= celebrateDuration { return celebrateTop }
-    return CGFloat(lerp(Double(celebrateTop), -38, power2InOut(seg(sc.t - celebrateDuration, 0, 0.35))))
+    let dt = doneTime(sc)
+    if dt < 0 { return CGFloat(lerp(Double(G.viewTop), Double(celebrateTop), power2InOut(seg(dt, -0.25, 0)))) }
+    if dt <= celebrateDuration { return celebrateTop }
+    return CGFloat(lerp(Double(celebrateTop), -38, power2InOut(seg(dt - celebrateDuration, 0, 0.35))))
 }
 
 // MARK: - Sleep (the Touch Bar dims after a minute without input, then goes black)
 
-let sleepWakeDuration = 0.9
+let sleepWakeDuration = 1.3     // long enough to pull the lamp chain on the way back
 
 /// Blends two poses (k: 0 → a, 1 → b), so falling asleep and waking glide instead of cutting.
 private func mixPose(_ a: Pose, _ b: Pose, _ k: Double) -> Pose {
@@ -399,6 +802,26 @@ private func mixPose(_ a: Pose, _ b: Pose, _ k: Double) -> Pose {
     p.lArm = arm(a.lArm, b.lArm); p.rArm = arm(a.rArm, b.rArm)
     p.legRot = arr(a.legRot, b.legRot); p.legSY = arr(a.legSY, b.legSY); p.legLift = arr(a.legLift, b.legLift)
     p.rArmReach = m(a.rArmReach, b.rArmReach); p.legUpperDX = m(a.legUpperDX, b.legUpperDX)
+    return p
+}
+
+/// How long the walk home takes from `gx` (0 = already home, no walk).
+func walkHomeDuration(_ gx: CGFloat) -> Double { gx > 1 ? 0.35 + 0.012 * Double(gx) : 0 }
+
+/// Shuffling back to his spot on the left (same alternating steps as his idle walk), w seconds in.
+private func walkHomePose(_ w: Double, from gx: CGFloat) -> Pose {
+    var p = Pose()
+    let d = walkHomeDuration(gx)
+    p.gx = gx * CGFloat(1 - power1InOut(seg(w, 0, d)))
+    p.legHipPivot = true
+    let phase = w / 0.26 * 2 * .pi
+    let ease = min(seg(w, 0, 0.15), 1 - seg(w, d - 0.15, d))      // steps start and stop gently
+    p.bodyDY = CGFloat(1.5 * abs(sin(phase)) * ease)
+    p.eyeDX = -4 * CGFloat(ease)                                  // looking where he's going
+    for i in 0..<4 {
+        let lift = sin(phase + (i % 2 == 0 ? 0 : .pi)) > 0.15 ? 6.0 : 0.0
+        p.legLift[i] = CGFloat(lift * ease)
+    }
     return p
 }
 
@@ -451,13 +874,15 @@ enum Renderer {
     }
 
     private static func drawStage(_ c: CGContext, _ sc: Scene, compact: Bool) {
-        if sc.sleep >= 0 || sc.wake >= 0 { drawSleepy(c, sc, compact: compact); return }
+        if sc.sleep >= 0 || sc.wake >= 0 {
+            // Working when the Touch Bar dims: he switches the lamp off and keeps going.
+            if sc.mood == .working { drawLampOff(c, sc, compact: compact) } else { drawSleepy(c, sc, compact: compact) }
+            return
+        }
         let t = sc.t
         switch sc.mood {
         case .idle:
-            var p = idlePose(t)
-            if compact { p.gx = 0 }
-            drawMascot(c, p)
+            drawIdle(c, idleFrame(t, seed: sc.seed, hour: sc.hour), hour: sc.hour, compact: compact)
 
         case .waiting:
             let p = waitingPose(t)
@@ -465,16 +890,20 @@ enum Renderer {
             drawBubble(c, t)
 
         case .working:
-            if !compact { drawWall(c, t) }
-            drawMascot(c, workingPose(t), prop: drawHammer)
-            drawSparks(c, t)
+            drawWorking(c, sc, compact: compact)
 
         case .done:
-            drawConfetti(c, t)      // behind the mascot
-            if t < celebrateDuration {
-                drawStompSprite(c, Int(t / stompFrame) % 8)
+            let dt = doneTime(sc)
+            if dt < 0 {                                   // 💡 first, then celebrate
+                drawMascot(c, ideaPose(t))
+                if !compact { drawBulb(c, t) }
+                return
+            }
+            drawConfetti(c, dt)      // behind the mascot
+            if dt < celebrateDuration {
+                drawStompSprite(c, Int(dt / stompFrame) % 8)
             } else {
-                let tf = t - celebrateDuration
+                let tf = dt - celebrateDuration
                 drawMascot(c, flagPose(tf), bodyProp: { c in drawFlag(c, tf) })
             }
         }
@@ -579,39 +1008,140 @@ enum Renderer {
 
     // MARK: Sleep
 
+    // MARK: Lamp (working while the Touch Bar dims)
+    //
+    // 0.0–0.6  a lamp lowers in above him, lit       1.1–1.35  tug, click: light off
+    // 0.6–1.1  he reaches up for the pull-chain      1.35–1.9  back to work, in the dark
+    // Wake: the lamp clicks back on (0–0.3) and rises away (0.3–0.9).
+
+    /// The lamp routine on one clock, shared by working and bedtime.
+    /// s: seconds since he started on the lamp (dimming); w: seconds since you came back (< 0 if not).
+    private struct LampState { var drop: CGFloat; var lit: Bool; var dark: CGFloat; var reach: Double; var tug: CGFloat }
+    static let lampDuration = 1.9
+    private static let sleepLampDrop: CGFloat = 0.74     // how far the lamp hangs once he's in bed
+
+    /// lead: how long before he reaches for the chain on the way back (time to wake up first).
+    private static func lampState(s: Double, w: Double, lead: Double = 0) -> LampState {
+        if w >= 0 {                                            // back: he pulls the chain, light on, lamp rises
+            let x = w - lead
+            let reach = min(power2InOut(seg(x, 0, 0.2)), 1 - power2InOut(seg(x, 0.35, 0.6)))
+            let tug: CGFloat = x > 0.2 && x < 0.35 ? CGFloat(sin(.pi * seg(x, 0.2, 0.35))) : 0
+            return LampState(drop: CGFloat(1 - power2InOut(seg(x, 0.7, 1.2))), lit: x > 0.3,
+                             dark: CGFloat(0.42 * (1 - seg(x, 0.3, 0.45))), reach: reach, tug: tug)
+        }
+        let reach = min(power2InOut(seg(s, 0.6, 1.1)), 1 - power2InOut(seg(s, 1.35, 1.9)))
+        let tug: CGFloat = s > 1.1 && s < 1.35 ? CGFloat(sin(.pi * seg(s, 1.1, 1.35))) : 0
+        return LampState(drop: CGFloat(power2Out(seg(s, 0.25, 0.7))), lit: s < 1.3,
+                         dark: CGFloat(0.42 * power2Out(seg(s, 1.3, 1.6))), reach: reach, tug: tug)
+    }
+
+    /// Raised to the pull-chain (blended in by `k`), tugging it down by `tug`.
+    private static func reachPose(from base: Pose, _ k: Double, tug: CGFloat) -> Pose {
+        var up = Pose()
+        up.gx = base.gx
+        up.rArm.dy = -40 + 6 * tug; up.rArm.dx = -4; up.rArm.rot = -6
+        up.eyeDY = -4; up.eyeDX = 2
+        return mixPose(base, up, k)
+    }
+
+    private static func darken(_ c: CGContext, _ amount: CGFloat, gx: CGFloat) {
+        guard amount > 0 else { return }
+        c.setFillColor(CGColor(gray: 0, alpha: amount))
+        c.fill(CGRect(x: gx - 40, y: -90, width: 290, height: 190))      // includes the plant
+    }
+
+    /// Working when the bar dims: lamp off, then he keeps working in the dark.
+    private static func drawLampOff(_ c: CGContext, _ sc: Scene, compact: Bool) {
+        let L = lampState(s: max(0, sc.sleep), w: sc.sleep >= 0 ? -1 : sc.wake)
+        if !compact { drawLamp(c, drop: L.drop, lit: L.lit, tug: L.tug) }
+        if L.reach > 0.05 {
+            drawMascot(c, reachPose(from: activityPose(activity(for: sc.tool), sc.t), L.reach, tug: L.tug))
+        } else {
+            drawWorking(c, sc, compact: compact)               // still working
+        }
+        darken(c, L.dark, gx: 0)
+    }
+
+    /// Hanging lamp above him (world space), its pull-chain right where his raised hand goes.
+    /// drop: 0 above the view → 1 hanging; tug pulls the chain down.
+    private static func drawLamp(_ c: CGContext, drop: CGFloat, lit: Bool, tug: CGFloat) {
+        guard drop > 0 else { return }
+        let y0 = -110 + 66 * drop                               // shade top
+        if lit {                                                // warm glow underneath, only once the lamp is in view
+            c.setFillColor(C.gold.copy(alpha: 0.16 * CGFloat(seg(Double(drop), 0.85, 1)))!)
+            c.beginPath()
+            c.move(to: CGPoint(x: 56, y: y0 + 12)); c.addLine(to: CGPoint(x: 94, y: y0 + 12))
+            c.addLine(to: CGPoint(x: 140, y: G.ground)); c.addLine(to: CGPoint(x: 6, y: G.ground))
+            c.closePath(); c.fillPath()
+        }
+        fill(c, C.steel, CGRect(x: 74, y: -120, width: 2, height: y0 + 120))       // cord
+        fill(c, C.steelDark, CGRect(x: 65, y: y0, width: 20, height: 5))            // shade
+        fill(c, C.steelDark, CGRect(x: 58, y: y0 + 5, width: 34, height: 7))
+        fill(c, lit ? C.gold : C.steel, CGRect(x: 69, y: y0 + 12, width: 12, height: 5))   // bulb
+        let chainEnd = y0 + 24 + 6 * tug
+        fill(c, C.steel, CGRect(x: 91, y: y0 + 10, width: 1.5, height: chainEnd - y0 - 10))   // pull-chain
+        fill(c, C.gold, CGRect(x: 89, y: chainEnd, width: 5, height: 5))                       // knob
+    }
+
     /// The pose he'd have right now if awake (the clock is paused while asleep, so this is where he dozed off).
     private static func livePose(_ sc: Scene, compact: Bool) -> Pose {
         var p: Pose
         switch sc.mood {
-        case .idle: p = idlePose(sc.t)
+        case .idle: p = idleFrame(sc.t, seed: sc.seed, hour: sc.hour).pose
         case .waiting: p = waitingPose(sc.t)
-        case .working: p = workingPose(sc.t)
-        case .done: p = flagPose(max(0, sc.t - celebrateDuration))
+        case .working: p = activityPose(activity(for: sc.tool), sc.t)
+        case .done: p = doneTime(sc) < 0 ? ideaPose(sc.t) : flagPose(max(0, doneTime(sc) - celebrateDuration))
         }
         if compact { p.gx = 0 }
         return p
     }
 
     private static func drawSleepy(_ c: CGContext, _ sc: Scene, compact: Bool) {
+        if sc.mood == .idle && !compact { drawPlant(c, hour: sc.hour, sparkle: -1) }
         let live = livePose(sc, compact: compact)
         if sc.sleep >= 0 {
-            let s = sc.sleep
-            var target = sleepPose(s); target.gx = live.gx
-            let p = mixPose(live, target, power2InOut(seg(s, 0, 0.6)))
+            // Off to one side? Walk home first so the lamp, cap and Z's have room.
+            let walk = walkHomeDuration(live.gx)
+            if sc.sleep < walk {
+                let w = sc.sleep
+                drawMascot(c, mixPose(live, walkHomePose(w, from: live.gx), power2InOut(seg(w, 0, 0.2))))
+                return
+            }
+            let ls = sc.sleep - walk                        // on the lamp's clock
+            let L = lampState(s: ls, w: -1)
+            // Once it's off, the lamp slides up out of the nightcap's way (still just in view).
+            let lampDrop = ls > 1.7 ? CGFloat(lerp(1, Double(sleepLampDrop), power2InOut(seg(ls, 1.7, 2.3)))) : L.drop
+            if !compact { drawLamp(c, drop: lampDrop, lit: L.lit, tug: L.tug) }
+            let standing = mixPose(walk > 0 ? Pose() : live, Pose(), power2InOut(seg(ls, 0, 0.4)))
+            if ls < lampDuration {                          // light off first...
+                drawMascot(c, reachPose(from: standing, L.reach, tug: L.tug))
+                darken(c, L.dark, gx: 0)
+                return
+            }
+            let s = ls - lampDuration                       // ...then bedtime, in the dark
+            let p = mixPose(Pose(), sleepPose(s), power2InOut(seg(s, 0, 0.6)))
             let drop = CGFloat(-50 * (1 - power2Out(seg(s, 0.35, 0.9))))     // the cap falls onto his head
             drawMascot(c, p, bodyProp: { c in if s > 0.35 { drawNightcap(c, dy: drop, alpha: 1) } })
-            if s > 2.6 && !compact { drawSnores(c, s - 2.6, gx: p.gx) }
+            darken(c, L.dark, gx: 0)
+            if s > 2.6 && !compact { drawSnores(c, s - 2.6, gx: p.gx) }     // Z's glow in the dark
         } else {
             let w = sc.wake
-            var startle = sleepPose(10); startle.gx = live.gx
+            let lead = 0.3                                  // wake up and get the cap off, then the chain
+            let L = lampState(s: 0, w: w, lead: lead)
+            // The lamp had slid up out of the cap's way: bring it back within reach first.
+            let lampDrop = w < lead + 0.7 ? CGFloat(lerp(Double(sleepLampDrop), 1, power2Out(seg(w, 0.05, lead)))) : L.drop
+            if !compact { drawLamp(c, drop: lampDrop, lit: L.lit, tug: L.tug) }
+            var startle = sleepPose(10)                     // he went to sleep at home (gx 0)
             startle.blink = 1                                               // eyes pop open
-            startle.gy = CGFloat(-9 * sin(.pi * seg(w, 0, 0.35)))           // a little startled hop
+            startle.gy = CGFloat(-9 * sin(.pi * seg(w, 0, 0.3)))            // a little startled hop
             startle.bodyDY = CGFloat(lerp(6, 0, power2Out(seg(w, 0, 0.3))))
-            let p = mixPose(startle, live, power2InOut(seg(w, 0.3, sleepWakeDuration)))
-            let fly = seg(w, 0, 0.45)                                       // the cap flies off and fades
+            var p = mixPose(startle, live, power2InOut(seg(w, 0.85, sleepWakeDuration)))
+            p = reachPose(from: p, L.reach, tug: L.tug)                     // ...and pulls the chain
+            let fly = seg(w, 0, 0.35)                                       // the cap flies off and fades
             drawMascot(c, p, bodyProp: { c in
                 if fly < 1 { drawNightcap(c, dy: CGFloat(-55 * power2InOut(fly)), alpha: CGFloat(1 - fly)) }
             })
+            darken(c, L.dark, gx: 0)
         }
     }
 
@@ -655,6 +1185,358 @@ enum Renderer {
                 }
             }
         }
+    }
+
+    // MARK: Working activities
+
+    private static func drawWorking(_ c: CGContext, _ sc: Scene, compact: Bool) {
+        let t = sc.t
+        let now = activity(for: sc.tool)
+        var p = activityPose(now, t)
+        let k = power2InOut(seg(sc.toolT, 0, 0.35))                      // blend from the last activity
+        if k < 1 { p = mixPose(activityPose(activity(for: sc.prevTool), t), p, k) }
+        let shown = k < 0.5 ? activity(for: sc.prevTool) : now           // props switch halfway through
+        switch shown {
+        case .edit, .agent:
+            if !compact { drawWall(c, t) }
+            drawMascot(c, p, prop: drawHammer)
+            drawSparks(c, t)
+            if shown == .agent && !compact { drawHelper(c, t) }
+        case .thinking:
+            drawMascot(c, p)
+            if !compact { drawThought(c, t) }
+        case .read: drawMascot(c, p, bodyProp: { c in drawBookLoop(c, t) })
+        case .search: drawMascot(c, p, prop: { c in drawGlass(c) })
+        case .bash: drawMascot(c, p, bodyProp: { c in drawLaptop(c, t) })
+        case .web: drawMascot(c, p, bodyProp: { c in drawBinoculars(c, p, t) })
+        case .plan: drawMascot(c, p, prop: { c in drawPencil(c) }, bodyProp: { c in drawClipboard(c, t) })
+        case .tool: drawMascot(c, p, prop: { c in drawWrench(c) })
+        }
+    }
+
+    /// Thinking: little pixel dots float up from beside his head and fade, like his snoring Z's.
+    private static func drawThought(_ c: CGContext, _ t: Double) {
+        let period = 2.4
+        for i in 0..<3 {
+            let local = t - Double(i) * 0.8
+            guard local >= 0 else { continue }
+            let u = fmod(local, period) / period
+            let px = CGFloat(5 + 3 * u)                          // grows as it rises, like the Z's
+            let x = 104 + CGFloat(26 * u) + (i % 2 == 0 ? 0 : 3)
+            let y = CGFloat(12 - 32 * u)
+            c.setFillColor(C.paper.copy(alpha: CGFloat(min(1, 1.6 * sin(.pi * u))) * 0.9)!)
+            c.fill(CGRect(x: x, y: y, width: px, height: px))
+        }
+    }
+
+    /// The lightbulb: pops in, glows, fades, all within the one-second idea moment.
+    private static func drawBulb(_ c: CGContext, _ t: Double) {
+        let a = CGFloat(min(seg(t, 0, 0.15), 1 - seg(t, 0.8, 1.0)))
+        let pop = CGFloat(1 + 0.25 * sin(.pi * seg(t, 0, 0.3)))
+        c.saveGState()
+        c.translateBy(x: 122, y: -8); c.scaleBy(x: pop, y: pop); c.translateBy(x: -122, y: 8)
+        c.setFillColor(C.gold.copy(alpha: a)!)
+        c.fill(CGRect(x: 114, y: -17, width: 17, height: 13))
+        c.fill(CGRect(x: 117, y: -20, width: 11, height: 19))
+        c.setFillColor(C.steel.copy(alpha: a)!)
+        c.fill(CGRect(x: 118, y: -1, width: 9, height: 5))
+        c.setFillColor(C.paper.copy(alpha: a * 0.9)!)
+        c.fill(CGRect(x: 105, y: -12, width: 6, height: 3)); c.fill(CGRect(x: 134, y: -12, width: 6, height: 3))
+        c.fill(CGRect(x: 108, y: -20, width: 4, height: 3)); c.fill(CGRect(x: 133, y: -20, width: 4, height: 3))
+        c.restoreGState()
+    }
+
+    private static func drawBookLoop(_ c: CGContext, _ t: Double) {
+        drawBook(c, 1.0)                                                   // fully shown, no page turn
+        let u = fmod(t, 3.2)
+        if u > 2.6 {                                                       // turn a page every few seconds
+            let v = seg(u, 2.6, 3.05)
+            let w = CGFloat(24 * abs(cos(.pi * v)))
+            fill(c, C.paper, v < 0.5 ? CGRect(x: 55, y: 27, width: w, height: 19) : CGRect(x: 53 - w, y: 27, width: w, height: 19))
+        }
+    }
+
+    // Magnifying glass in the right hand (arm space).
+    private static func drawGlass(_ c: CGContext) {
+        fill(c, C.wood, CGRect(x: 104, y: 20, width: 4, height: 14))       // handle
+        c.setFillColor(C.bug.copy(alpha: 0.35)!)
+        c.fillEllipse(in: CGRect(x: 96, y: -4, width: 22, height: 22))     // lens
+        c.setStrokeColor(C.steel); c.setLineWidth(3)
+        c.strokeEllipse(in: CGRect(x: 96, y: -4, width: 22, height: 22))   // rim
+        fill(c, C.paper, CGRect(x: 101, y: 1, width: 4, height: 3))        // glint
+    }
+
+    private static func drawLaptop(_ c: CGContext, _ t: Double) {
+        fill(c, C.steelDark, CGRect(x: 30, y: 24, width: 48, height: 24))  // lid
+        fill(c, C.lens, CGRect(x: 33, y: 27, width: 42, height: 18))       // screen
+        let scroll = Int(t * 3)
+        for i in 0..<4 {                                                    // green terminal lines scrolling
+            var r = LCG(scroll + i)
+            let w = CGFloat(8 + r.next() * 28)
+            fill(c, C.leaf, CGRect(x: 36, y: 29 + CGFloat(i) * 4, width: w, height: 2))
+        }
+        if fmod(t, 0.8) < 0.45 { fill(c, C.leaf, CGRect(x: 36, y: 41, width: 4, height: 2)) }   // cursor
+        fill(c, C.steel, CGRect(x: 24, y: 48, width: 60, height: 5))       // keyboard base
+    }
+
+    private static func drawBinoculars(_ c: CGContext, _ p: Pose, _ t: Double) {
+        c.saveGState(); c.translateBy(x: p.eyeDX, y: p.eyeDY)
+        for ex in G.eyeX {
+            fill(c, C.steelDark, CGRect(x: ex - 5, y: G.eyeY - 5, width: 21, height: 19))
+            fill(c, C.lens, CGRect(x: ex - 2, y: G.eyeY - 2, width: 15, height: 13))
+            let g = CGFloat(4 * sin(t * 0.9))
+            fill(c, C.paper, CGRect(x: ex + 1 + g, y: G.eyeY, width: 4, height: 3))   // glint follows the look
+        }
+        fill(c, C.steelDark, CGRect(x: G.eyeX[0] + 16, y: G.eyeY + 2, width: G.eyeX[1] - G.eyeX[0] - 21, height: 6))
+        c.restoreGState()
+    }
+
+    private static func drawPencil(_ c: CGContext) {
+        fill(c, C.gold, CGRect(x: 92, y: 28, width: 4, height: 16))
+        fill(c, C.ink, CGRect(x: 92, y: 44, width: 4, height: 3))
+    }
+
+    private static func drawClipboard(_ c: CGContext, _ t: Double) {
+        fill(c, C.wood, CGRect(x: 26, y: 24, width: 54, height: 34))
+        fill(c, C.paper, CGRect(x: 29, y: 28, width: 48, height: 28))
+        fill(c, C.steel, CGRect(x: 46, y: 21, width: 14, height: 5))        // clip
+        let u = fmod(t, 4.5)
+        for i in 0..<3 {
+            let y = 31 + CGFloat(i) * 8
+            c.setStrokeColor(C.steelDark); c.setLineWidth(1.2)
+            c.stroke(CGRect(x: 32, y: y, width: 5, height: 5))
+            fill(c, C.steel, CGRect(x: 41, y: y + 2, width: 30, height: 1.5))
+            if u > 0.6 + Double(i) * 1.2 {                                   // tick!
+                fill(c, C.leafDark, CGRect(x: 32, y: y + 2, width: 2, height: 2))
+                fill(c, C.leafDark, CGRect(x: 34, y: y + 3, width: 2, height: 2))
+                fill(c, C.leafDark, CGRect(x: 36, y: y - 1, width: 2, height: 4))
+            }
+        }
+    }
+
+    private static func drawWrench(_ c: CGContext) {
+        fill(c, C.steel, CGRect(x: 104, y: 8, width: 5, height: 24))       // handle
+        fill(c, C.steel, CGRect(x: 99, y: 0, width: 15, height: 9))        // head
+        fill(c, C.ink, CGRect(x: 104, y: -1, width: 5, height: 5))         // open jaw
+    }
+
+    /// A mini Clawd hammering beside him (subagent at work), half a beat out of step.
+    private static func drawHelper(_ c: CGContext, _ t: Double) {
+        c.saveGState()
+        c.translateBy(x: 150, y: G.ground * 0.55)
+        c.scaleBy(x: 0.45, y: 0.45)
+        drawMascot(c, workingPose(t + hammerPeriod / 2), prop: drawHammer)
+        c.restoreGState()
+    }
+
+    // MARK: Idle acts
+
+    private static func drawIdle(_ c: CGContext, _ f: IdleFrame, hour: Int, compact: Bool) {
+        var p = f.pose
+        if compact { p.gx = 0 }
+        let x = f.actT
+        if !compact { drawPlant(c, hour: hour, sparkle: f.act == .water ? x : -1) }
+        var armProp: ((CGContext) -> Void)?
+        var bodyProp: ((CGContext) -> Void)?
+        switch f.act {
+        case .coffee?: armProp = { c in drawMug(c, x) }
+        case .watch?: armProp = { c in drawWatch(c) }
+        case .water?: armProp = { c in drawCan(c) }
+        case .book?: bodyProp = { c in drawBook(c, x) }
+        case .shades?: bodyProp = { c in drawShades(c, x, p) }
+        case .bubblegum?: bodyProp = { c in drawGum(c, x) }
+        default: break
+        }
+        drawMascot(c, p, prop: armProp, bodyProp: bodyProp)
+        guard !compact else { return }
+        c.saveGState()
+        c.translateBy(x: p.gx, y: 0)
+        switch f.act {
+        case .juggle?: drawJuggleBalls(c, x)
+        case .sneeze?: drawSneeze(c, x)
+        case .water?: drawDrops(c, x)
+        default: break
+        }
+        c.restoreGState()
+        switch f.walk {
+        case .chaseBug: drawButterfly(c, f.walkT, gx: p.gx, dir: f.dir)
+        case .kickBall: drawBall(c, f.walkT, from: f.startX, dir: f.dir)
+        default: break
+        }
+    }
+
+    private static func fill(_ c: CGContext, _ col: CGColor, _ r: CGRect) { c.setFillColor(col); c.fill(r) }
+
+    /// A potted plant past the right end of his walk: a sprout at 6am, flowering by evening.
+    private static func drawPlant(_ c: CGContext, hour: Int, sparkle: Double) {
+        let stage = hour < 6 ? 0.05 : min(1, Double(hour - 6) / 13)
+        let x: CGFloat = 196, ground = G.ground
+        let h = CGFloat(6 + 34 * stage)
+        fill(c, C.leafDark, CGRect(x: x + 9, y: ground - 12 - h, width: 3, height: h))
+        let pairs = Int(1 + 3 * stage)
+        for i in 0..<pairs {
+            let ly = ground - 16 - CGFloat(i) * 9
+            fill(c, C.leaf, CGRect(x: x + 2, y: ly, width: 7, height: 4))
+            fill(c, C.leaf, CGRect(x: x + 12, y: ly - 4, width: 7, height: 4))
+        }
+        if stage >= 0.85 {
+            let fy = ground - 12 - h - 4
+            fill(c, C.pink, CGRect(x: x + 5, y: fy, width: 11, height: 4))
+            fill(c, C.pink, CGRect(x: x + 8, y: fy - 3, width: 5, height: 10))
+            fill(c, C.gold, CGRect(x: x + 9, y: fy + 1, width: 3, height: 3))
+        }
+        fill(c, C.pot, CGRect(x: x - 2, y: ground - 13, width: 25, height: 4))     // rim
+        fill(c, C.pot, CGRect(x: x + 1, y: ground - 9, width: 19, height: 9))
+        if sparkle > 2.6 && sparkle < 3.4 {                                       // freshly watered
+            let a = CGFloat(sin(.pi * seg(sparkle, 2.6, 3.4)))
+            c.setFillColor(C.paper.copy(alpha: a)!)
+            for (dx, dy) in [(-4.0, -6.0), (20.0, -14.0), (6.0, -22.0)] {
+                c.fill(CGRect(x: x + CGFloat(dx), y: ground - 12 - h + CGFloat(dy), width: 3, height: 3))
+            }
+        }
+    }
+
+    // Right-hand props (right-arm space: the hand square is x 85...107, y 22...44).
+
+    private static func drawMug(_ c: CGContext, _ x: Double) {
+        fill(c, C.paper, CGRect(x: 100, y: 12, width: 13, height: 15))
+        fill(c, C.paper, CGRect(x: 113, y: 16, width: 4, height: 8))
+        fill(c, C.coffee, CGRect(x: 101, y: 12, width: 11, height: 3))
+        for i in 0..<3 {                                                 // steam
+            let u = fmod(x * 0.8 + Double(i) / 3, 1)
+            c.setFillColor(C.paper.copy(alpha: CGFloat(0.7 * sin(.pi * u)))!)
+            c.fill(CGRect(x: 103 + CGFloat(i) * 3 + CGFloat(2 * sin(u * 9)), y: 8 - CGFloat(18 * u), width: 2, height: 4))
+        }
+    }
+
+    private static func drawWatch(_ c: CGContext) {
+        fill(c, C.ink, CGRect(x: 86, y: 36, width: 20, height: 4))      // strap
+        fill(c, C.gold, CGRect(x: 95, y: 33, width: 9, height: 9))      // face
+        fill(c, C.paper, CGRect(x: 97, y: 35, width: 5, height: 5))
+        fill(c, C.ink, CGRect(x: 99, y: 35, width: 1, height: 3))
+    }
+
+    private static func drawCan(_ c: CGContext) {
+        fill(c, C.steel, CGRect(x: 100, y: 20, width: 18, height: 15))
+        fill(c, C.steelDark, CGRect(x: 102, y: 15, width: 13, height: 3))   // handle
+        fill(c, C.steel, CGRect(x: 117, y: 22, width: 12, height: 3))       // spout
+        fill(c, C.steel, CGRect(x: 127, y: 19, width: 4, height: 6))
+    }
+
+    // Body props (body space: the body is x 11...96, y 0...60; eyes around y 12...23).
+
+    private static func drawBook(_ c: CGContext, _ x: Double) {
+        let k = CGFloat(env(x, 0.4, 3.9, 4.4))
+        c.saveGState(); c.setAlpha(k)
+        fill(c, C.brick, CGRect(x: 26, y: 30, width: 56, height: 20))       // cover
+        fill(c, C.paper, CGRect(x: 29, y: 28, width: 24, height: 19))
+        fill(c, C.paper, CGRect(x: 55, y: 28, width: 24, height: 19))
+        fill(c, C.steelDark, CGRect(x: 53, y: 28, width: 2, height: 20))    // spine
+        c.setFillColor(C.steel)
+        for i in 0..<4 {
+            c.fill(CGRect(x: 32, y: 32 + CGFloat(i) * 4, width: 18, height: 1.5))
+            c.fill(CGRect(x: 58, y: 32 + CGFloat(i) * 4, width: 18, height: 1.5))
+        }
+        if x > 2.0 && x < 2.45 {                                              // turning a page
+            let u = seg(x, 2.0, 2.45)
+            let w = CGFloat(24 * abs(cos(.pi * u)))
+            fill(c, C.paper, u < 0.5 ? CGRect(x: 55, y: 27, width: w, height: 19) : CGRect(x: 53 - w, y: 27, width: w, height: 19))
+        }
+        c.restoreGState()
+    }
+
+    private static func drawShades(_ c: CGContext, _ x: Double, _ p: Pose) {
+        var dy: CGFloat = 0
+        if x < 0.8 { dy = CGFloat(-26 * (1 - power2Out(seg(x, 0.3, 0.8)))) }
+        if x > 3.4 { dy = CGFloat(-26 * power2InOut(seg(x, 3.4, 3.9))) }
+        guard x > 0.3 else { return }
+        c.saveGState(); c.translateBy(x: p.eyeDX, y: p.eyeDY + dy)
+        c.setAlpha(x > 3.4 ? CGFloat(1 - seg(x, 3.6, 3.9)) : 1)
+        for ex in G.eyeX {
+            fill(c, C.lens, CGRect(x: ex - 5, y: G.eyeY - 3, width: 21, height: 15))
+            fill(c, C.paper, CGRect(x: ex - 2, y: G.eyeY, width: 4, height: 3))   // glint
+        }
+        fill(c, C.lens, CGRect(x: G.eyeX[0] + 16, y: G.eyeY, width: G.eyeX[1] - G.eyeX[0] - 21, height: 3))   // bridge
+        c.restoreGState()
+    }
+
+    private static func drawGum(_ c: CGContext, _ x: Double) {
+        if x < 2.7 {
+            guard x > 0.4 else { return }
+            let r = CGFloat(2 + 13 * power2Out(seg(x, 0.4, 2.6)) + 0.8 * sin(x * 14))
+            c.setFillColor(C.pink)
+            c.fillEllipse(in: CGRect(x: 53.5 - r, y: 40 - r, width: 2 * r, height: 2 * r))
+            fill(c, C.paper, CGRect(x: 53.5 - r * 0.5, y: 40 - r * 0.6, width: 3, height: 3))
+        } else if x < 3.9 {                                                  // pop: gum on his face
+            c.setFillColor(C.pink.copy(alpha: CGFloat(1 - seg(x, 3.2, 3.9)))!)
+            for r in [CGRect(x: 22, y: 22, width: 22, height: 9), CGRect(x: 58, y: 20, width: 24, height: 10),
+                      CGRect(x: 36, y: 33, width: 34, height: 9), CGRect(x: 30, y: 29, width: 8, height: 6)] { c.fill(r) }
+        }
+    }
+
+    // World-space extras (relative to where he stands).
+
+    private static func drawJuggleBalls(_ c: CGContext, _ x: Double) {
+        let e = CGFloat(env(x, 0.3, 3.9, 4.2))
+        for i in 0..<3 {
+            let u = fmod(x * 0.9 + Double(i) / 3, 1)            // up from one hand, over his head, into the other
+            let bx = CGFloat(lerp(108, -2, u))
+            let by = 26 - 38 * CGFloat(sin(.pi * u))
+            c.setFillColor([C.gold, C.bug, C.pink][i].copy(alpha: e)!)     // not his own orange
+            c.fill(CGRect(x: bx - 5, y: by - 5, width: 10, height: 10))
+        }
+    }
+
+    private static func drawSneeze(_ c: CGContext, _ x: Double) {
+        guard x > 1.0 && x < 1.7 else { return }
+        let u = seg(x, 1.0, 1.7)
+        c.setFillColor(C.paper.copy(alpha: CGFloat(1 - u))!)
+        for i in 0..<6 {
+            let f = 1 + Double(i) * 0.25
+            c.fill(CGRect(x: 108 + CGFloat(34 * u * f), y: 24 + CGFloat(10 * u * f) + CGFloat(i % 3 - 1) * 5, width: 3, height: 3))
+        }
+    }
+
+    private static func drawDrops(_ c: CGContext, _ x: Double) {
+        guard x > 1.2 && x < 2.6 else { return }
+        c.setFillColor(C.bug)
+        for i in 0..<4 {
+            let u = fmod((x - 1.2) * 1.6 + Double(i) / 4, 1)
+            c.fill(CGRect(x: 133 + CGFloat(i % 2) * 3, y: 24 + CGFloat(46 * u), width: 2, height: 4))
+        }
+    }
+
+    private static func drawButterfly(_ c: CGContext, _ w: Double, gx: CGFloat, dir: CGFloat) {
+        let D = variantDuration
+        let leave = seg(w, D - 0.7, D)
+        let bx = gx + 53 + dir * 44 + CGFloat(8 * sin(w * 5)) + dir * CGFloat(30 * leave)
+        let by = -4 + CGFloat(6 * sin(w * 6.5)) - CGFloat(30 * power2InOut(leave))
+        let a = CGFloat(min(seg(w, 0, 0.3), 1 - leave))
+        let flap = CGFloat(5 + 11 * abs(cos(w * 18)))                       // never fully edge-on
+        c.setFillColor(C.bug.copy(alpha: a)!)
+        c.fill(CGRect(x: bx - flap - 2, y: by - 11, width: flap, height: 13))     // upper wings
+        c.fill(CGRect(x: bx + 2, y: by - 11, width: flap, height: 13))
+        c.setFillColor(C.pink.copy(alpha: a)!)
+        c.fill(CGRect(x: bx - flap * 0.7 - 2, y: by + 2, width: flap * 0.7, height: 9))   // lower wings
+        c.fill(CGRect(x: bx + 2, y: by + 2, width: flap * 0.7, height: 9))
+        c.setFillColor(C.ink.copy(alpha: a)!)
+        c.fill(CGRect(x: bx - 2, y: by - 12, width: 4, height: 22))
+    }
+
+    private static func drawBall(_ c: CGContext, _ w: Double, from x0: CGFloat, dir: CGFloat) {
+        let D = variantDuration
+        let start = x0 + (dir > 0 ? 112 : -10)
+        let tx = power2Out(seg(w, 0.6, 1.9))
+        let bx = start + dir * (walkDistance - 14) * CGFloat(tx)       // stops just short of the plant
+        let by = G.ground - 13 - CGFloat(16 * abs(sin(tx * .pi * 2)) * (1 - tx))
+        let a = CGFloat(1 - seg(w, D - 0.5, D))
+        c.setFillColor(C.paper.copy(alpha: a)!)
+        c.fill(CGRect(x: bx, y: by + 2, width: 13, height: 9))
+        c.fill(CGRect(x: bx + 2, y: by, width: 9, height: 13))
+        c.setFillColor(C.ink.copy(alpha: a)!)
+        c.fill(CGRect(x: bx + 5, y: by + 4, width: 4, height: 4))
+        c.fill(CGRect(x: bx + 1, y: by + 9, width: 3, height: 2))
+        c.fill(CGRect(x: bx + 10, y: by + 3, width: 2, height: 3))
     }
 
     // MARK: Props (drawn in right-arm space; hand is around x 98...116, y 26...42)
@@ -920,7 +1802,8 @@ enum Renderer {
         title.draw(at: NSPoint(x: x, y: y))
         // While working, the subtitle sits after a fixed column (wide enough for the longest
         // spinner verb plus "..."), so it doesn't jump as the words and dots change.
-        let titleCol = sc.mood == .working ? workingTitleWidth : title.size().width
+        // No title: the grey text starts right where the title would have.
+        let titleCol: CGFloat = sc.title.isEmpty ? -10 : (sc.mood == .working ? workingTitleWidth : title.size().width)
         let subX = x + titleCol + 10
         if !sc.options.isEmpty { drawPills(sc.options, x: subX, maxX: maxX, bounds: bounds); return }
         sub.draw(with: NSRect(x: subX, y: y + (th - sub.size().height) / 2 + 0.5, width: max(0, maxX - subX), height: sub.size().height),

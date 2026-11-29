@@ -75,9 +75,14 @@ final class StatusModel {
         tick()
     }
 
+    private var idleSeed = Int.random(in: 0..<1_000_000)
+    private var ideaIntro = false
+
     private func setMood(_ m: Mood) {
         guard m != mood else { return }
         mood = m
+        idleSeed = Int.random(in: 0..<1_000_000)       // a different mix of idle acts each time
+        ideaIntro = m == .done && currentTool == ""     // finished while thinking: lightbulb, then celebrate
         animStart = CACurrentMediaTime()
         onMoodChange?(m)
     }
@@ -259,22 +264,38 @@ final class StatusModel {
         } else if let began = sleepBeganAt {
             sleepBeganAt = nil
             wokeAt = now
-            animStart = min(now, animStart + (now - began))   // resume his animation where it paused
+            // Idle: he walked home to sleep, so start his routine fresh from there.
+            // Other moods: resume the animation where it paused.
+            // Working: he kept working through the dim (lamp off), so his clock never paused.
+            if mood == .idle { animStart = now }
+            else if mood != .working { animStart = min(now, animStart + (now - began)) }
+            idleSeed = Int.random(in: 0..<1_000_000)
         }
     }
 
     func scene() -> Scene {
         updateSleep()
         var sc = awakeScene()
+        sc.seed = idleSeed
+        sc.ideaIntro = mood == .done && ideaIntro && preview == nil
+        sc.hour = Calendar.current.component(.hour, from: Date())
         let now = CACurrentMediaTime()
         if let began = sleepBeganAt { sc.sleep = now - began }
         else if now - wokeAt < sleepWakeDuration { sc.wake = now - wokeAt }
         return sc
     }
 
+    private var currentTool = "", prevTool = "", toolChangedAt: Double = -100
+
+    private func noteTool(_ tool: String) {
+        guard tool != currentTool else { return }
+        prevTool = currentTool; currentTool = tool; toolChangedAt = CACurrentMediaTime()
+    }
+
     private func awakeScene() -> Scene {
         // While asleep the animation clock is paused at the moment he dozed off.
-        let t = sleepBeganAt.map { max(0, $0 - animStart) } ?? (CACurrentMediaTime() - animStart)
+        // (Except while working: he keeps working with the lamp off.)
+        let t = (mood == .working ? nil : sleepBeganAt.map { max(0, $0 - animStart) }) ?? (CACurrentMediaTime() - animStart)
         let now = Date().timeIntervalSince1970
         let isPreview = preview != nil
         switch mood {
@@ -287,6 +308,13 @@ final class StatusModel {
         case .waiting:
             let n = waiting.count
             if n == 1, !isPreview, let p = detailInfo().0?.pending.last {
+                // Pills only when one tap answers the whole card; otherwise say where to finish it.
+                if p.tool == "AskUserQuestion", p.questionCount > 1 {
+                    return Scene(mood: .waiting, t: t, title: "Needs you", subtitle: "\(p.questionCount) questions in Claude")
+                }
+                if p.tool == "AskUserQuestion", p.multiSelect {
+                    return Scene(mood: .waiting, t: t, title: "Needs you", subtitle: "Pick any that apply in Claude")
+                }
                 return Scene(mood: .waiting, t: t, title: "Needs you",
                              subtitle: p.options.isEmpty ? p.summary : "", options: p.options)
             }
@@ -295,9 +323,13 @@ final class StatusModel {
         case .working:
             let dots = String(repeating: ".", count: Int(t * 2.5) % 4)
             let w = working.sorted { $0.updated > $1.updated }
+            // The hook records each tool the instant it starts, and clears it the instant it
+            // finishes (nothing running = Claude is thinking), so this keeps up in real time.
+            let tool = isPreview ? "Edit" : (w.first?.tool ?? "")
+            noteTool(tool)
             var sub: String
             if let s = w.first, !isPreview {
-                sub = "\(Self.label(for: s.tool)) · \(Self.duration(now - s.workStart))"
+                sub = "\(Self.describe(tool, Self.nowDetails(s.id))) · \(Self.duration(now - s.workStart))"
                 if w.count > 1 { sub += " · \(w.count) sessions" }
             } else {
                 sub = "Editing files · \(Self.duration(t))"
@@ -305,7 +337,10 @@ final class StatusModel {
             // A new spinner verb every few seconds, starting somewhere different each prompt.
             let seed = Int(working.first?.workStart ?? 0) % SpinnerVerbs.all.count
             let verb = SpinnerVerbs.all[(seed + Int(t / 3.2) * 11) % SpinnerVerbs.all.count]  // 11 is coprime with the count, so every verb comes up
-            return Scene(mood: .working, t: t, title: verb + dots, subtitle: sub)
+            // He acts out what Claude is doing, so no spinner verb: just what and how long.
+            var sc = Scene(mood: .working, t: t, title: isPreview ? verb + dots : "", subtitle: sub)
+            sc.tool = tool; sc.prevTool = prevTool; sc.toolT = CACurrentMediaTime() - toolChangedAt
+            return sc
         case .done:
             var sub = "All finished"
             if let s = done.max(by: { $0.since < $1.since }), !isPreview, s.workStart > 0, s.since > s.workStart {
@@ -319,6 +354,30 @@ final class StatusModel {
         }
     }
 
+    /// What the hook saved about the running tool: name, then description, file_path, notebook_path,
+    /// pattern, path, url, query (one per line). Empty if nothing is running.
+    static func nowDetails(_ sid: String) -> [String] {
+        let url = dir.deletingLastPathComponent().appendingPathComponent("now/\(sid)")
+        return (try? String(contentsOf: url, encoding: .utf8))?.components(separatedBy: "\n") ?? []
+    }
+
+    /// Text like the app shows: the command's own description, "Reading Mascot.swift", "Searching for x"...
+    static func describe(_ tool: String, _ d: [String]) -> String {
+        guard d.first == tool, !tool.isEmpty else { return label(for: tool) }
+        func v(_ i: Int) -> String { d.count > i ? d[i].trimmingCharacters(in: .whitespaces) : "" }
+        let file = (v(2).isEmpty ? v(3) : v(2)).split(separator: "/").last.map(String.init) ?? ""
+        switch tool {
+        case "Read": if !file.isEmpty { return "Reading \(file)" }
+        case "Edit", "MultiEdit", "Write", "NotebookEdit": if !file.isEmpty { return "Editing \(file)" }
+        case "Grep": if !v(4).isEmpty { return "Searching for \(v(4))" }
+        case "Glob": if !v(4).isEmpty { return "Finding \(v(4))" }
+        case "WebFetch": if let host = URL(string: v(6))?.host { return "Reading \(host)" }
+        case "WebSearch": if !v(7).isEmpty { return "Searching the web for \(v(7))" }
+        default: if !v(1).isEmpty { return v(1) }             // commands, subagents, tools: their description
+        }
+        return label(for: tool)
+    }
+
     static func label(for tool: String) -> String {
         switch tool {
         case "": return "Thinking"
@@ -329,7 +388,10 @@ final class StatusModel {
         case "WebFetch", "WebSearch": return "Browsing the web"
         case "Task", "Agent": return "Running a subagent"
         case "TodoWrite": return "Planning"
-        default: return tool.hasPrefix("mcp__") ? "Using a tool" : tool
+        case "ToolSearch": return "Searching the code"
+        default:
+            if tool.hasSuffix("update_plan") { return "Planning" }
+            return tool.hasPrefix("mcp__") ? "Using a tool" : tool
         }
     }
 

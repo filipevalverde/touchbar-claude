@@ -26,6 +26,26 @@ tool=$(printf '%s' "$tool" | tr -cd 'A-Za-z0-9_.-')
 sid=$(printf '%s' "$sid" | tr -cd 'A-Za-z0-9_-')
 f="$dir/$sid"
 
+# What's running right now, the instant it starts and stops (the transcript lags behind).
+# PreToolUse: save the tool and a few details for the Touch Bar text. Anything else (the tool
+# finished, a new prompt, a stop): nothing is running, so Claude is thinking or done.
+# Only short, safe fields are kept: never the command itself, which can hold secrets.
+now_dir="$HOME/.claude/claudebar/now"
+event=$(field hook_event_name); case "$event" in *"Could not extract"*) event="" ;; esac
+if [ "$event" = "PreToolUse" ] && [ -n "$tool" ]; then
+  mkdir -p "$now_dir" 2>/dev/null
+  {
+    printf '%s\n' "$tool"
+    for k in description file_path notebook_path pattern path url query; do
+      v=$(field "tool_input.$k"); case "$v" in *"Could not extract"*) v="" ;; esac
+      printf '%s\n' "$(printf '%s' "$v" | tr '\n\r\t' '   ' | cut -c1-160)"
+    done
+  } > "$now_dir/$sid.tmp" 2>/dev/null && mv -f "$now_dir/$sid.tmp" "$now_dir/$sid"
+else
+  rm -f "$now_dir/$sid" 2>/dev/null
+  [ "$event" = "PostToolUse" ] && tool=""      # finished: back to thinking
+fi
+
 # Remember where this session's transcript lives (the app reads model + token usage from it).
 meta="$HOME/.claude/claudebar/meta"
 transcript=$(field transcript_path); case "$transcript" in *"Could not extract"*) transcript="" ;; esac
