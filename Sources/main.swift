@@ -46,7 +46,7 @@ final class StatusModel {
     struct Session { var id: String; var state: String; var since: Double; var workStart: Double; var updated: Double; var tool: String }
 
     static let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/claudebar/sessions")
-    static let doneHold: Double = 60         // wave the flag this long, then go back to idle
+    static let doneHold: Double = 12         // "Done!": celebrate and wave the flag this long, then go back to idle
     static let staleWorking: Double = 20 * 60
 
     private(set) var mood: Mood = .idle
@@ -155,12 +155,23 @@ final class StatusModel {
     // MARK: Jump to the session (tap)
 
     /// Brings the app running the focus session to the front (Terminal, iTerm, VS Code, Claude...).
-    /// True when the app running the focus session (normally Claude) is already the active app.
+    /// True when the app running the focus session (normally Claude) is the active app *and* has a
+    /// window on screen. A minimized app can stay "active" with nothing showing, which doesn't count.
     func focusAppIsFrontmost() -> Bool {
         guard let front = NSWorkspace.shared.frontmostApplication else { return false }
         let (target, bundleId) = focusApp()
-        if let target { return target.processIdentifier == front.processIdentifier }
-        return front.bundleIdentifier == (bundleId ?? "com.anthropic.claudefordesktop")
+        let isFocusApp = target.map { $0.processIdentifier == front.processIdentifier }
+            ?? (front.bundleIdentifier == (bundleId ?? "com.anthropic.claudefordesktop"))
+        return isFocusApp && Self.hasWindowOnScreen(front.processIdentifier)
+    }
+
+    /// Any normal (layer 0) window of this app currently on screen? Owner and layer need no permission.
+    private static func hasWindowOnScreen(_ pid: pid_t) -> Bool {
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+                as? [[String: Any]] else { return true }    // can't tell: keep the old behaviour
+        return list.contains {
+            ($0[kCGWindowOwnerPID as String] as? pid_t) == pid && ($0[kCGWindowLayer as String] as? Int) == 0
+        }
     }
 
     private func focusApp() -> (NSRunningApplication?, String?) {
@@ -219,16 +230,60 @@ final class StatusModel {
 
     // MARK: Text for the bar
 
+    // MARK: Sleep
+
+    /// The Touch Bar dims after 60 s without keyboard/trackpad input and goes black at ~75 s
+    /// (measured), so he starts nodding off just before the dim. Override for testing:
+    /// defaults write com.touchbarclaude.app sleepAfter -float 5
+    private var sleepAfter: Double {
+        let v = UserDefaults.standard.double(forKey: "sleepAfter")
+        return v > 0 ? v : 59.5
+    }
+    private var sleepBeganAt: Double?         // when he started nodding off
+    private var wokeAt: Double = -100
+    private var idleCache: (at: Double, idle: Double) = (-1, 0)
+
+    private func idleSeconds() -> Double {
+        let now = CACurrentMediaTime()
+        if now - idleCache.at > 0.2 {
+            let any = CGEventType(rawValue: ~0)!
+            idleCache = (now, CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: any))
+        }
+        return idleCache.idle
+    }
+
+    private func updateSleep() {
+        let now = CACurrentMediaTime()
+        if preview == nil, idleSeconds() >= sleepAfter {
+            if sleepBeganAt == nil { sleepBeganAt = now - (idleSeconds() - sleepAfter) }
+        } else if let began = sleepBeganAt {
+            sleepBeganAt = nil
+            wokeAt = now
+            animStart = min(now, animStart + (now - began))   // resume his animation where it paused
+        }
+    }
+
     func scene() -> Scene {
-        let t = CACurrentMediaTime() - animStart
+        updateSleep()
+        var sc = awakeScene()
+        let now = CACurrentMediaTime()
+        if let began = sleepBeganAt { sc.sleep = now - began }
+        else if now - wokeAt < sleepWakeDuration { sc.wake = now - wokeAt }
+        return sc
+    }
+
+    private func awakeScene() -> Scene {
+        // While asleep the animation clock is paused at the moment he dozed off.
+        let t = sleepBeganAt.map { max(0, $0 - animStart) } ?? (CACurrentMediaTime() - animStart)
         let now = Date().timeIntervalSince1970
         let isPreview = preview != nil
         switch mood {
         case .idle:
             if !isPreview, let next = detailInfo().0?.nextStep, !next.isEmpty {
-                return Scene(mood: .idle, t: t, title: "Your call", subtitle: "", options: next)
+                return Scene(mood: .idle, t: t, title: "", subtitle: "", options: next)   // the buttons say it all
             }
-            return Scene(mood: .idle, t: t, title: "Ready", subtitle: "Waiting for your prompt")
+            // Nothing going on: no text, just him hanging out.
+            return Scene(mood: .idle, t: t, title: isPreview ? "Ready" : "", subtitle: "")
         case .waiting:
             let n = waiting.count
             if n == 1, !isPreview, let p = detailInfo().0?.pending.last {
@@ -257,7 +312,8 @@ final class StatusModel {
                 sub = "Finished in \(Self.duration(s.since - s.workStart))"
             }
             if !isPreview, let next = detailInfo().0?.nextStep, !next.isEmpty {
-                return Scene(mood: .done, t: t, title: "Done!", subtitle: "", options: next)
+                // No "Done!" next to buttons: the label vanishing later would slide them under your finger.
+                return Scene(mood: .done, t: t, title: "", subtitle: "", options: next)
             }
             return Scene(mood: .done, t: t, title: "Done!", subtitle: sub)
         }
@@ -349,6 +405,11 @@ final class MascotView: NSView {
             let hit = Renderer.pillRects.first(where: { $0.rect.contains(p) })
             Answerer.log(String(format: "tap at x=%.0f y=%.0f (view %.0f wide) → %@; pills: ", p.x, p.y, bounds.width, hit?.label ?? "no pill")
                 + Renderer.pillRects.map { String(format: "%@ x %.0f–%.0f", $0.label, $0.rect.minX, $0.rect.maxX) }.joined(separator: ", "))
+            // Buttons just moved or changed: ignore the tap rather than risk hitting the wrong one.
+            if CACurrentMediaTime() - Renderer.pillsChangedAt < 0.5 {
+                Answerer.log("tap ignored: buttons changed \(String(format: "%.2f", CACurrentMediaTime() - Renderer.pillsChangedAt))s ago")
+                return
+            }
             if let hit { onPill(hit.label); return }
             if !Renderer.pillRects.isEmpty {
                 // Buttons are showing: a tap that misses them was probably meant for one, so ignore it.

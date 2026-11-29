@@ -30,6 +30,8 @@ struct Scene {
     var title: String
     var subtitle: String
     var options: [String] = []   // choice-card answers, drawn as pills (display only)
+    var sleep: Double = -1       // seconds since he started nodding off (Touch Bar dimming); < 0 awake
+    var wake: Double = -1        // seconds since he woke up, during the wake-up animation; < 0 otherwise
 }
 
 // MARK: - Geometry & palette
@@ -71,6 +73,8 @@ private enum C {
     static let ink = rgb(0x1E1E1E)
     static let flagDark = rgb(0x4A4A4A)   // visible on the black Touch Bar
     static let paper = rgb(0xF4F1EA)
+    static let cap = rgb(0x5B7FD6)        // nightcap
+    static let capDark = rgb(0x4767B8)    // its stripe
     static let confetti: [CGColor] = [0xD97757, 0xF2C14E, 0x6FB7E8, 0x8BD17C, 0xE86FA8, 0xF4F1EA].map(rgb)
 }
 
@@ -359,11 +363,68 @@ private func flagCells(_ shape: FlagShape) -> [(Int, Int)] {
 }
 
 /// How far up the view reaches: zooms out for the flag so the pole fits in the 30 pt bar.
+private let sleepTop: CGFloat = -63     // room above his head for the nightcap (and the yawn stretch)
+
 private func viewTop(_ sc: Scene) -> CGFloat {
+    let awake = awakeTop(sc)
+    if sc.sleep >= 0 { return CGFloat(lerp(Double(awake), Double(min(awake, sleepTop)), power2InOut(seg(sc.sleep, 0.1, 0.8)))) }
+    if sc.wake >= 0 { return CGFloat(lerp(Double(min(awake, sleepTop)), Double(awake), power2InOut(seg(sc.wake, 0.3, sleepWakeDuration)))) }
+    return awake
+}
+
+private func awakeTop(_ sc: Scene) -> CGFloat {
     guard sc.mood == .done else { return G.viewTop }
     let celebrateTop: CGFloat = -80     // room for the reaching hand and the confetti
     if sc.t <= celebrateDuration { return celebrateTop }
     return CGFloat(lerp(Double(celebrateTop), -38, power2InOut(seg(sc.t - celebrateDuration, 0, 0.35))))
+}
+
+// MARK: - Sleep (the Touch Bar dims after a minute without input, then goes black)
+
+let sleepWakeDuration = 0.9
+
+/// Blends two poses (k: 0 → a, 1 → b), so falling asleep and waking glide instead of cutting.
+private func mixPose(_ a: Pose, _ b: Pose, _ k: Double) -> Pose {
+    if k <= 0 { return a }
+    if k >= 1 { return b }
+    let f = CGFloat(k)
+    func m(_ x: CGFloat, _ y: CGFloat) -> CGFloat { x + (y - x) * f }
+    func arm(_ x: ArmPose, _ y: ArmPose) -> ArmPose { ArmPose(dx: m(x.dx, y.dx), dy: m(x.dy, y.dy), rot: m(x.rot, y.rot)) }
+    func arr(_ x: [CGFloat], _ y: [CGFloat]) -> [CGFloat] { zip(x, y).map { m($0, $1) } }
+    var p = k < 0.5 ? a : b                  // on/off details come from whichever pose is nearer
+    p.gx = m(a.gx, b.gx); p.gy = m(a.gy, b.gy)
+    p.bodyDX = m(a.bodyDX, b.bodyDX); p.bodyDY = m(a.bodyDY, b.bodyDY)
+    p.bodyRot = m(a.bodyRot, b.bodyRot); p.bodySY = m(a.bodySY, b.bodySY)
+    p.eyeDX = m(a.eyeDX, b.eyeDX); p.eyeDY = m(a.eyeDY, b.eyeDY); p.blink = m(a.blink, b.blink)
+    p.lArm = arm(a.lArm, b.lArm); p.rArm = arm(a.rArm, b.rArm)
+    p.legRot = arr(a.legRot, b.legRot); p.legSY = arr(a.legSY, b.legSY); p.legLift = arr(a.legLift, b.legLift)
+    p.rArmReach = m(a.rArmReach, b.rArmReach); p.legUpperDX = m(a.legUpperDX, b.legUpperDX)
+    return p
+}
+
+/// Heavy eyes → big yawn-stretch → slump → slow sleepy breathing.
+private func sleepPose(_ s: Double) -> Pose {
+    var p = Pose()
+    let settle = power2InOut(seg(s, 0, 0.7))
+    let yk = seg(s, 0.8, 1.9)
+    let yawn = yk > 0 && yk < 1 ? sin(.pi * yk) : 0
+    let slump = power2InOut(seg(s, 1.9, 2.6))
+    p.bodyDY = CGFloat(2 * settle + 4 * slump - 4 * yawn)
+    p.bodySY = 1 + CGFloat(0.08 * yawn)
+    p.lArm.dy = CGFloat(-7 * yawn + 2 * slump); p.rArm.dy = p.lArm.dy
+    p.lArm.rot = CGFloat(25 * yawn); p.rArm.rot = CGFloat(-25 * yawn)
+    p.bodyRot = CGFloat(-3 * slump)
+    p.eyeDY = CGFloat(2 * slump)
+    if s < 0.8 { p.blink = CGFloat(lerp(1, 0.45, settle)) }                       // heavy-lidded
+    else if s < 1.9 { p.blink = CGFloat(lerp(0.45, 0.1, power2Out(seg(s, 0.8, 1.1)))) }  // squeezed shut
+    else { p.blink = 0.12 }                                                       // closed
+    if s >= 2.6 {
+        let b = sin((s - 2.6) * 2 * .pi / 3.6)                                     // slow, deep breaths
+        p.bodySY = 1 + 0.03 * CGFloat(b)
+        p.bodyDY = 6 - 1.5 * CGFloat(b)
+        p.lArm.dy = 2 - CGFloat(b); p.rArm.dy = p.lArm.dy
+    }
+    return p
 }
 
 // MARK: - Renderer
@@ -390,6 +451,7 @@ enum Renderer {
     }
 
     private static func drawStage(_ c: CGContext, _ sc: Scene, compact: Bool) {
+        if sc.sleep >= 0 || sc.wake >= 0 { drawSleepy(c, sc, compact: compact); return }
         let t = sc.t
         switch sc.mood {
         case .idle:
@@ -511,6 +573,86 @@ enum Renderer {
                 c.fill(CGRect(x: cx - 6, y: hy, width: 12, height: 6))
                 c.fill(CGRect(x: cx - 12, y: hy + 6, width: 6, height: 6))
                 c.fill(CGRect(x: cx + 6, y: hy + 6, width: 6, height: 6))
+            }
+        }
+    }
+
+    // MARK: Sleep
+
+    /// The pose he'd have right now if awake (the clock is paused while asleep, so this is where he dozed off).
+    private static func livePose(_ sc: Scene, compact: Bool) -> Pose {
+        var p: Pose
+        switch sc.mood {
+        case .idle: p = idlePose(sc.t)
+        case .waiting: p = waitingPose(sc.t)
+        case .working: p = workingPose(sc.t)
+        case .done: p = flagPose(max(0, sc.t - celebrateDuration))
+        }
+        if compact { p.gx = 0 }
+        return p
+    }
+
+    private static func drawSleepy(_ c: CGContext, _ sc: Scene, compact: Bool) {
+        let live = livePose(sc, compact: compact)
+        if sc.sleep >= 0 {
+            let s = sc.sleep
+            var target = sleepPose(s); target.gx = live.gx
+            let p = mixPose(live, target, power2InOut(seg(s, 0, 0.6)))
+            let drop = CGFloat(-50 * (1 - power2Out(seg(s, 0.35, 0.9))))     // the cap falls onto his head
+            drawMascot(c, p, bodyProp: { c in if s > 0.35 { drawNightcap(c, dy: drop, alpha: 1) } })
+            if s > 2.6 && !compact { drawSnores(c, s - 2.6, gx: p.gx) }
+        } else {
+            let w = sc.wake
+            var startle = sleepPose(10); startle.gx = live.gx
+            startle.blink = 1                                               // eyes pop open
+            startle.gy = CGFloat(-9 * sin(.pi * seg(w, 0, 0.35)))           // a little startled hop
+            startle.bodyDY = CGFloat(lerp(6, 0, power2Out(seg(w, 0, 0.3))))
+            let p = mixPose(startle, live, power2InOut(seg(w, 0.3, sleepWakeDuration)))
+            let fly = seg(w, 0, 0.45)                                       // the cap flies off and fades
+            drawMascot(c, p, bodyProp: { c in
+                if fly < 1 { drawNightcap(c, dy: CGFloat(-55 * power2InOut(fly)), alpha: CGFloat(1 - fly)) }
+            })
+        }
+    }
+
+    /// Floppy pixel nightcap in body space: cuff on his head, a cone leaning right that flops over
+    /// and hangs down beside his head, and a pompom on the end.
+    private static func drawNightcap(_ c: CGContext, dy: CGFloat, alpha: CGFloat) {
+        c.saveGState()
+        c.translateBy(x: 0, y: dy)
+        c.setAlpha(alpha)
+        c.setFillColor(C.cap)
+        c.fill(CGRect(x: 14, y: -15, width: 79, height: 9))      // cone, leaning right as it rises
+        c.fill(CGRect(x: 25, y: -24, width: 64, height: 10))
+        c.fill(CGRect(x: 39, y: -33, width: 48, height: 10))
+        c.fill(CGRect(x: 54, y: -41, width: 34, height: 9))
+        c.fill(CGRect(x: 72, y: -48, width: 30, height: 8))      // the tip flops over the top...
+        c.fill(CGRect(x: 96, y: -42, width: 11, height: 14))     // ...and hangs down the right side
+        c.setFillColor(C.capDark)
+        c.fill(CGRect(x: 21, y: -20, width: 71, height: 3))      // stripes
+        c.fill(CGRect(x: 49, y: -36, width: 38, height: 3))
+        c.setFillColor(C.paper)
+        c.fill(CGRect(x: 8, y: -7, width: 91, height: 8))        // fluffy cuff
+        c.fill(CGRect(x: 94, y: -30, width: 16, height: 15))     // pompom
+        c.restoreGState()
+    }
+
+    /// Pixel Z's that drift up from beside his head, grow, and fade: two at a time, half a cycle apart.
+    private static func drawSnores(_ c: CGContext, _ s: Double, gx: CGFloat) {
+        let glyph = ["#####", "...#.", "..#..", ".#...", "#####"]
+        let period = 3.4
+        for i in 0..<2 {
+            let local = s - Double(i) * period / 2
+            guard local >= 0 else { continue }
+            let u = fmod(local, period) / period
+            let px = CGFloat(2.4 + 1.6 * u)                      // grows as it rises
+            let x = gx + 114 + CGFloat(30 * u)
+            let y = CGFloat(10 - 58 * u)
+            c.setFillColor(C.paper.copy(alpha: CGFloat(min(1, 1.6 * sin(.pi * u))))!)
+            for (r, row) in glyph.enumerated() {
+                for (col, ch) in row.enumerated() where ch == "#" {
+                    c.fill(CGRect(x: x + CGFloat(col) * px, y: y + CGFloat(r) * px, width: px, height: px))
+                }
             }
         }
     }
@@ -748,13 +890,19 @@ enum Renderer {
     static var workingTitleWidth: CGFloat = 82
 
     /// Where each choice pill was last drawn on the full bar (view coordinates), for tap hit-testing.
-    static var pillRects: [(rect: NSRect, label: String)] = []
+    static var pillRects: [(rect: NSRect, label: String)] = [] {
+        didSet {   // note when the buttons appear, move, or change, for the tap safety pause
+            let a = oldValue.map { "\($0.label)@\(Int($0.rect.minX))" }, b = pillRects.map { "\($0.label)@\(Int($0.rect.minX))" }
+            if a != b, !b.isEmpty { pillsChangedAt = CACurrentMediaTime() }
+        }
+    }
+    static var pillsChangedAt: Double = 0
 
     /// Left edge of the text column on the full bar; anything left of it is the mascot.
     static var textStartX: CGFloat = 0
 
     private static func drawText(_ sc: Scene, x: CGFloat, maxX: CGFloat, bounds: CGRect) {
-        pillRects = []
+        if sc.options.isEmpty { pillRects = [] }
         textStartX = x
         let title = NSAttributedString(string: sc.title, attributes: [
             .font: NSFont.systemFont(ofSize: 14, weight: .semibold),
@@ -785,6 +933,8 @@ enum Renderer {
         let font = NSFont.systemFont(ofSize: 12, weight: .medium)
         let h: CGFloat = 20, padX: CGFloat = 9, gap: CGFloat = 6
         var px = x
+        var rects: [(rect: NSRect, label: String)] = []
+        defer { pillRects = rects }            // saved once per frame, so "changed" means really changed
         for (i, raw) in options.enumerated() {
             let label = raw.count > 22 ? String(raw.prefix(21)) + "…" : raw
             let first = i == 0
@@ -803,7 +953,7 @@ enum Renderer {
             path.fill()
             if !first { NSColor(white: 1, alpha: 0.22).setStroke(); path.lineWidth = 1; path.stroke() }
             str.draw(at: NSPoint(x: r.minX + padX, y: r.midY - str.size().height / 2))
-            pillRects.append((r.insetBy(dx: -gap / 2, dy: -6), raw))   // a little extra room for fingers
+            rects.append((r.insetBy(dx: -gap / 2, dy: -6), raw))   // a little extra room for fingers
             px += w + gap
         }
     }
