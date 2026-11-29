@@ -1844,30 +1844,39 @@ enum Renderer {
     /// Left edge of the text column on the full bar; anything left of it is the mascot.
     static var textStartX: CGFloat = 0
 
+    /// Built text, reused while the strings don't change (rebuilding it 30 times a second adds up).
+    private static var textCache: (title: String, sub: String, t: NSAttributedString, s: NSAttributedString, tw: CGFloat, th: CGFloat, sw: CGFloat, sh: CGFloat)?
+
     private static func drawText(_ sc: Scene, x: CGFloat, maxX: CGFloat, bounds: CGRect) {
         if sc.options.isEmpty { pillRects = [] }
         textStartX = x
-        let title = NSAttributedString(string: sc.title, attributes: [
-            .font: NSFont.systemFont(ofSize: 14, weight: .semibold),
-            .foregroundColor: NSColor.white,
-        ])
-        let para = NSMutableParagraphStyle()
-        para.lineBreakMode = .byTruncatingTail
-        let sub = NSAttributedString(string: sc.subtitle, attributes: [
-            .paragraphStyle: para,
-            .font: NSFont.systemFont(ofSize: 12, weight: .regular),
-            .foregroundColor: NSColor(white: 1, alpha: 0.6),
-        ])
-        let th = title.size().height
+        if textCache == nil || textCache!.title != sc.title || textCache!.sub != sc.subtitle {
+            let ti = NSAttributedString(string: sc.title, attributes: [
+                .font: NSFont.systemFont(ofSize: 14, weight: .semibold),
+                .foregroundColor: NSColor.white,
+            ])
+            let para = NSMutableParagraphStyle()
+            para.lineBreakMode = .byTruncatingTail
+            let su = NSAttributedString(string: sc.subtitle, attributes: [
+                .paragraphStyle: para,
+                .font: NSFont.systemFont(ofSize: 12, weight: .regular),
+                .foregroundColor: NSColor(white: 1, alpha: 0.6),
+            ])
+            let ts = ti.size(), ss = su.size()
+            textCache = (sc.title, sc.subtitle, ti, su, ts.width, ts.height, ss.width, ss.height)
+        }
+        let title = textCache!.t, sub = textCache!.s
+        let th = textCache!.th
         let y = bounds.midY - th / 2
         title.draw(at: NSPoint(x: x, y: y))
         // While working, the subtitle sits after a fixed column (wide enough for the longest
         // spinner verb plus "..."), so it doesn't jump as the words and dots change.
         // No title: the grey text starts right where the title would have.
-        let titleCol: CGFloat = sc.title.isEmpty ? -10 : (sc.mood == .working ? workingTitleWidth : title.size().width)
+        let titleCol: CGFloat = sc.title.isEmpty ? -10 : (sc.mood == .working ? workingTitleWidth : textCache!.tw)
         let subX = x + titleCol + 10
         if !sc.options.isEmpty { drawPills(sc.options, x: subX, maxX: maxX, bounds: bounds); return }
-        sub.draw(with: NSRect(x: subX, y: y + (th - sub.size().height) / 2 + 0.5, width: max(0, maxX - subX), height: sub.size().height),
+        let sh = textCache!.sh
+        sub.draw(with: NSRect(x: subX, y: y + (th - sh) / 2 + 0.5, width: max(0, maxX - subX), height: sh),
                  options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
     }
 

@@ -257,6 +257,9 @@ final class StatusModel {
         return idleCache.idle
     }
 
+    /// The Touch Bar's display is off (it powers down ~75 s after the last keyboard/trackpad input).
+    var touchBarIsOff: Bool { preview == nil && idleSeconds() >= 77 }
+
     private func updateSleep() {
         let now = CACurrentMediaTime()
         if preview == nil, idleSeconds() >= sleepAfter {
@@ -273,12 +276,19 @@ final class StatusModel {
         }
     }
 
+    private var hourCache: (at: Double, hour: Int) = (-100, 12)
+    private func currentHour() -> Int {
+        let now = CACurrentMediaTime()
+        if now - hourCache.at > 60 { hourCache = (now, Calendar.current.component(.hour, from: Date())) }
+        return hourCache.hour
+    }
+
     func scene() -> Scene {
         updateSleep()
         var sc = awakeScene()
         sc.seed = idleSeed
         sc.ideaIntro = mood == .done && ideaIntro && preview == nil
-        sc.hour = Calendar.current.component(.hour, from: Date())
+        sc.hour = currentHour()
         let now = CACurrentMediaTime()
         if let began = sleepBeganAt { sc.sleep = now - began }
         else if now - wokeAt < sleepWakeDuration { sc.wake = now - wokeAt }
@@ -356,9 +366,14 @@ final class StatusModel {
 
     /// What the hook saved about the running tool: name, then description, file_path, notebook_path,
     /// pattern, path, url, query (one per line). Empty if nothing is running.
+    private static var nowCache: (at: Double, sid: String, lines: [String]) = (-1, "", [])
     static func nowDetails(_ sid: String) -> [String] {
+        let now = CACurrentMediaTime()
+        if nowCache.sid == sid, now - nowCache.at < 0.25 { return nowCache.lines }
         let url = dir.deletingLastPathComponent().appendingPathComponent("now/\(sid)")
-        return (try? String(contentsOf: url, encoding: .utf8))?.components(separatedBy: "\n") ?? []
+        let lines = (try? String(contentsOf: url, encoding: .utf8))?.components(separatedBy: "\n") ?? []
+        nowCache = (now, sid, lines)
+        return lines
     }
 
     /// Text like the app shows: the command's own description, "Reading Mascot.swift", "Searching for x"...
@@ -621,13 +636,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         model.tick()
         showBar()
 
-        timer = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in self?.frame() }
+        setFrameRate(30)
+    }
+
+    /// 30 fps while the Touch Bar is lit; 4 checks a second (and no drawing) once it has gone dark.
+    private var fps: Double = 0
+    private func setFrameRate(_ f: Double) {
+        guard f != fps else { return }
+        fps = f
+        timer?.invalidate()
+        timer = Timer(timeInterval: 1.0 / f, repeats: true) { [weak self] _ in self?.frame() }
         RunLoop.main.add(timer!, forMode: .common)
     }
 
     private func frame() {
         model.tick()
         checkScreenshot()
+        if model.touchBarIsOff {                       // nothing on the bar to see: don't draw
+            setFrameRate(4)
+            return
+        }
+        setFrameRate(30)
         fullView.needsDisplay = true
         trayView.needsDisplay = true
     }
