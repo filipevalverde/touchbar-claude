@@ -1073,10 +1073,11 @@ enum Renderer {
     private static func drawLampOff(_ c: CGContext, _ sc: Scene, compact: Bool) {
         let L = lampState(s: max(0, sc.sleep), w: sc.sleep >= 0 ? -1 : sc.wake)
         if !compact { drawLamp(c, drop: L.drop, lit: L.lit, tug: L.tug) }
+        // Still working the whole time: the monitor, keyboard, wall etc. stay; only his arm goes up for the chain.
         if L.reach > 0.05 {
-            drawMascot(c, reachPose(from: activityPose(activity(for: sc.tool), sc.t), L.reach, tug: L.tug))
+            drawWorking(c, sc, compact: compact, poseTweak: { reachPose(from: $0, L.reach, tug: L.tug) })
         } else {
-            drawWorking(c, sc, compact: compact)               // still working
+            drawWorking(c, sc, compact: compact)
         }
         darken(c, L.dark, gx: 0)
     }
@@ -1208,12 +1209,14 @@ enum Renderer {
 
     // MARK: Working activities
 
-    private static func drawWorking(_ c: CGContext, _ sc: Scene, compact: Bool) {
+    /// poseTweak: adjust his pose (e.g. reaching for the lamp chain) while keeping the whole scene.
+    private static func drawWorking(_ c: CGContext, _ sc: Scene, compact: Bool, poseTweak: ((Pose) -> Pose)? = nil) {
         let t = sc.t
         let now = activity(for: sc.tool)
         var p = activityPose(now, t)
         let k = power2InOut(seg(sc.toolT, 0, 0.35))                      // blend from the last activity
         if k < 1 { p = mixPose(activityPose(activity(for: sc.prevTool), t), p, k) }
+        if let poseTweak { p = poseTweak(p) }
         let shown = k < 0.5 ? activity(for: sc.prevTool) : now           // props switch halfway through
         switch shown {
         case .edit, .agent:
