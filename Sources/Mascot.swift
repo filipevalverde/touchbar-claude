@@ -854,7 +854,17 @@ private func sleepPose(_ s: Double) -> Pose {
 
 enum Renderer {
     /// Draws the scene into `bounds` of a flipped view.
+    /// Where he was standing in idle, and the idle → something-else change, so he can walk home
+    /// instead of teleporting when Claude starts working (or asks, or finishes) while he's off to the side.
+    private static var lastIdleGX: CGFloat = 0
+    private static var lastMood: Mood = .idle
+    private static var walkFromGX: CGFloat = 0
+
     static func draw(_ c: CGContext, bounds: CGRect, scene: Scene, compact: Bool) {
+        if !compact && scene.mood != lastMood {
+            walkFromGX = lastMood == .idle ? lastIdleGX : 0
+            lastMood = scene.mood
+        }
         let s0 = bounds.height / G.viewUnits
         let top = viewTop(scene)
         let s = bounds.height / (G.ground + 3 - top)
@@ -875,6 +885,13 @@ enum Renderer {
     }
 
     private static func drawStage(_ c: CGContext, _ sc: Scene, compact: Bool) {
+        if !compact && sc.mood != .idle && walkFromGX > 1 && sc.sleep < 0 && sc.wake < 0 {
+            let walk = walkHomeDuration(walkFromGX)
+            if sc.t < walk {                              // just left idle off to the side: walk home first
+                drawMascot(c, walkHomePose(sc.t, from: walkFromGX))
+                return
+            }
+        }
         if sc.sleep >= 0 || sc.wake >= 0 {
             // Working when the Touch Bar dims: he switches the lamp off and keeps going.
             if sc.mood == .working { drawLampOff(c, sc, compact: compact) } else { drawSleepy(c, sc, compact: compact) }
@@ -1377,7 +1394,7 @@ enum Renderer {
 
     private static func drawIdle(_ c: CGContext, _ f: IdleFrame, hour: Int, compact: Bool) {
         var p = f.pose
-        if compact { p.gx = 0 }
+        if compact { p.gx = 0 } else { lastIdleGX = p.gx }
         let x = f.actT
         if !compact { drawPlant(c, hour: hour, sparkle: f.act == .water ? x : -1) }
         var armProp: ((CGContext) -> Void)?
