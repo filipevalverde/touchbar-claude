@@ -294,13 +294,13 @@ private func searchPose(_ t: Double) -> Pose {
     return p
 }
 
-/// Typing on a tiny laptop, eyes on the screen.
+/// Typing on a keyboard, eyes on the monitor beside him.
 private func bashPose(_ t: Double) -> Pose {
     var p = Pose()
-    breathe(&p, t)
-    p.eyes = .focused; p.eyeDY = 3
-    p.lArm.dy = CGFloat(6 - 3 * max(0, sin(t * 18))); p.rArm.dy = CGFloat(6 - 3 * max(0, sin(t * 18 + .pi)))
-    p.lArm.dx = 3; p.rArm.dx = -3
+    breathe(&p, t); blink(&p, t)
+    p.eyes = .focused; p.eyeDX = 4; p.eyeDY = 1
+    p.lArm.dy = CGFloat(12 - 3 * max(0, sin(t * 18))); p.rArm.dy = CGFloat(12 - 3 * max(0, sin(t * 18 + .pi)))
+    p.lArm.dx = 4; p.rArm.dx = -4                                       // hands on the keys
     return p
 }
 
@@ -859,7 +859,8 @@ enum Renderer {
         let top = viewTop(scene)
         let s = bounds.height / (G.ground + 3 - top)
         let keepCentre = G.body.midX * (s0 - s)     // zooming keeps the mascot centred where it was
-        let x0: CGFloat = (compact ? bounds.minX + 2 + 10 * s0 : bounds.minX + 8 + 22 * s0) + keepCentre
+        // Minimized: centred in the little button. Full bar: his usual spot on the left.
+        let x0: CGFloat = compact ? bounds.midX - G.body.midX * s : bounds.minX + 8 + 22 * s0 + keepCentre
 
         if !compact {
             drawText(scene, x: bounds.minX + 8 + 22 * s0 + 206 * s0 + 10, maxX: bounds.maxX - 6, bounds: bounds)
@@ -882,6 +883,7 @@ enum Renderer {
         let t = sc.t
         switch sc.mood {
         case .idle:
+            if compact { drawCompactIdle(c, t, seed: sc.seed); break }
             drawIdle(c, idleFrame(t, seed: sc.seed, hour: sc.hour), hour: sc.hour, compact: compact)
 
         case .waiting:
@@ -1207,7 +1209,9 @@ enum Renderer {
             if !compact { drawThought(c, t) }
         case .read: drawMascot(c, p, bodyProp: { c in drawBookLoop(c, t) })
         case .search: drawMascot(c, p, prop: { c in drawGlass(c) })
-        case .bash: drawMascot(c, p, bodyProp: { c in drawLaptop(c, t) })
+        case .bash:
+            if !compact { drawMonitor(c, t) }
+            drawMascot(c, p, bodyProp: { c in drawKeyboard(c, t) })
         case .web: drawMascot(c, p, bodyProp: { c in drawBinoculars(c, p, t) })
         case .plan: drawMascot(c, p, prop: { c in drawPencil(c) }, bodyProp: { c in drawClipboard(c, t) })
         case .tool: drawMascot(c, p, prop: { c in drawWrench(c) })
@@ -1266,17 +1270,31 @@ enum Renderer {
         fill(c, C.paper, CGRect(x: 101, y: 1, width: 4, height: 3))        // glint
     }
 
-    private static func drawLaptop(_ c: CGContext, _ t: Double) {
-        fill(c, C.steelDark, CGRect(x: 30, y: 24, width: 48, height: 24))  // lid
-        fill(c, C.lens, CGRect(x: 33, y: 27, width: 42, height: 18))       // screen
-        let scroll = Int(t * 3)
-        for i in 0..<4 {                                                    // green terminal lines scrolling
-            var r = LCG(scroll + i)
-            let w = CGFloat(8 + r.next() * 28)
-            fill(c, C.leaf, CGRect(x: 36, y: 29 + CGFloat(i) * 4, width: w, height: 2))
+    /// Keyboard in front of him (body space), keys lighting up as he types.
+    private static func drawKeyboard(_ c: CGContext, _ t: Double) {
+        fill(c, C.steelDark, CGRect(x: 14, y: 50, width: 80, height: 9))
+        let tick = Int(t * 18)
+        for row in 0..<2 {
+            for col in 0..<9 {
+                var r = LCG(tick &* 7 &+ row &* 31 &+ col)
+                let pressed = r.next() < 0.12
+                fill(c, pressed ? C.paper : C.steel, CGRect(x: 17 + CGFloat(col) * 8.4, y: 51.5 + CGFloat(row) * 3.6, width: 6.4, height: 2.4))
+            }
         }
-        if fmod(t, 0.8) < 0.45 { fill(c, C.leaf, CGRect(x: 36, y: 41, width: 4, height: 2)) }   // cursor
-        fill(c, C.steel, CGRect(x: 24, y: 48, width: 60, height: 5))       // keyboard base
+    }
+
+    /// A monitor on a stand beside him (world space), green terminal text scrolling.
+    private static func drawMonitor(_ c: CGContext, _ t: Double) {
+        fill(c, C.steelDark, CGRect(x: 133, y: 44, width: 5, height: 38))          // stand
+        fill(c, C.steelDark, CGRect(x: 123, y: 81, width: 25, height: 5))          // base
+        fill(c, C.steelDark, CGRect(x: 114, y: 10, width: 43, height: 34))         // frame
+        fill(c, C.lens, CGRect(x: 117, y: 13, width: 37, height: 28))              // screen
+        let scroll = Int(t * 3)
+        for i in 0..<5 {
+            var r = LCG(scroll + i)
+            fill(c, C.leaf, CGRect(x: 120, y: 16 + CGFloat(i) * 4.6, width: CGFloat(6 + r.next() * 26), height: 2.2))
+        }
+        if fmod(t, 0.8) < 0.45 { fill(c, C.leaf, CGRect(x: 120, y: 37, width: 4, height: 2.2)) }   // cursor
     }
 
     private static func drawBinoculars(_ c: CGContext, _ p: Pose, _ t: Double) {
@@ -1330,6 +1348,32 @@ enum Renderer {
     }
 
     // MARK: Idle acts
+
+    /// Minimized to a single button: he stays put. Mostly breathing and blinking, and about every
+    /// 18 seconds one small act that doesn't move him around.
+    private static func drawCompactIdle(_ c: CGContext, _ t: Double, seed: Int) {
+        let period = 18.0
+        let n = Int(floor(max(0, t) / period))
+        let u = max(0, t) - Double(n) * period - 6       // the act starts 6 s into each period
+        let calm: [IdleAct] = [.watch, .nightYawn, .sneeze, .bubblegum, .stretch, .shades]
+        var roll = LCG(seed &* 17 &+ n &* 131)
+        let act = calm[Int(roll.next() * Double(calm.count)) % calm.count]
+        guard n > 0 || t > 6, u >= 0, u < actDuration(act) else {
+            var p = Pose(); breathe(&p, t); blink(&p, t)
+            drawMascot(c, p); return
+        }
+        var p = actPose(act, u, t: t)
+        p.gx = 0; p.gy = min(0, p.gy)                     // never wander off
+        var bodyProp: ((CGContext) -> Void)?
+        var armProp: ((CGContext) -> Void)?
+        switch act {
+        case .watch: armProp = { c in drawWatch(c) }
+        case .bubblegum: bodyProp = { c in drawGum(c, u) }
+        case .shades: bodyProp = { c in drawShades(c, u, p) }
+        default: break
+        }
+        drawMascot(c, p, prop: armProp, bodyProp: bodyProp)
+    }
 
     private static func drawIdle(_ c: CGContext, _ f: IdleFrame, hour: Int, compact: Bool) {
         var p = f.pose
