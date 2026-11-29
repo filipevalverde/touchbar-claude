@@ -155,6 +155,28 @@ final class StatusModel {
     // MARK: Jump to the session (tap)
 
     /// Brings the app running the focus session to the front (Terminal, iTerm, VS Code, Claude...).
+    /// True when the app running the focus session (normally Claude) is already the active app.
+    func focusAppIsFrontmost() -> Bool {
+        guard let front = NSWorkspace.shared.frontmostApplication else { return false }
+        let (target, bundleId) = focusApp()
+        if let target { return target.processIdentifier == front.processIdentifier }
+        return front.bundleIdentifier == (bundleId ?? "com.anthropic.claudefordesktop")
+    }
+
+    private func focusApp() -> (NSRunningApplication?, String?) {
+        var target: NSRunningApplication?
+        var bundleId: String?
+        if let sid = focusSession?.id {
+            let meta = Self.dir.deletingLastPathComponent().appendingPathComponent("meta/\(sid)")
+            let lines = (try? String(contentsOf: meta, encoding: .utf8))?
+                .components(separatedBy: "\n") ?? []
+            let pids = (lines.count > 3 ? lines[3] : "").split(separator: " ").compactMap { pid_t($0) }
+            if let live = pids.first(where: { kill($0, 0) == 0 }) { target = Self.guiApp(above: live) }
+            if lines.count > 2, !lines[2].isEmpty { bundleId = lines[2] }
+        }
+        return (target, bundleId)
+    }
+
     func activateFocusApp() {
         var target: NSRunningApplication?
         var bundleId: String?
@@ -203,6 +225,9 @@ final class StatusModel {
         let isPreview = preview != nil
         switch mood {
         case .idle:
+            if !isPreview, let next = detailInfo().0?.nextStep, !next.isEmpty {
+                return Scene(mood: .idle, t: t, title: "Your call", subtitle: "", options: next)
+            }
             return Scene(mood: .idle, t: t, title: "Ready", subtitle: "Waiting for your prompt")
         case .waiting:
             let n = waiting.count
@@ -230,6 +255,9 @@ final class StatusModel {
             var sub = "All finished"
             if let s = done.max(by: { $0.since < $1.since }), !isPreview, s.workStart > 0, s.since > s.workStart {
                 sub = "Finished in \(Self.duration(s.since - s.workStart))"
+            }
+            if !isPreview, let next = detailInfo().0?.nextStep, !next.isEmpty {
+                return Scene(mood: .done, t: t, title: "Done!", subtitle: "", options: next)
             }
             return Scene(mood: .done, t: t, title: "Done!", subtitle: sub)
         }
@@ -277,12 +305,23 @@ final class MascotView: NSView {
     let compact: Bool
     var onTap: (() -> Void)?
     var onPill: ((String) -> Void)?      // a choice-card pill was tapped (full bar only)
+    var onJump: (() -> Void)?            // bring Claude forward (mascot tapped while pills show)
     var onLongPress: (() -> Void)?
     private var swallowTap = false
     /// Full bar only: show model / context / usage instead of the status text.
     var detailsUntil: Double = 0
-    var showingDetails: Bool { !compact && CACurrentMediaTime() < detailsUntil }
-    func toggleDetails() { detailsUntil = showingDetails ? 0 : CACurrentMediaTime() + 15 }
+    /// Opened by a tap/hold: stays up until Clawd's status changes (e.g. "Thinking...", "Done!").
+    private var stickyMood: Mood?
+    var showingDetails: Bool {
+        guard !compact else { return false }
+        // "Done!" fading back to "Ready" isn't news, so treat those two as the same state.
+        func phase(_ m: Mood) -> Int { m == .done || m == .idle ? 0 : m == .working ? 1 : 2 }
+        if let m = stickyMood { if phase(m) == phase(model.mood) { return true } else { stickyMood = nil } }
+        return CACurrentMediaTime() < detailsUntil
+    }
+    func toggleDetails() {
+        if showingDetails { stickyMood = nil; detailsUntil = 0 } else { stickyMood = model.mood }
+    }
 
     init(model: StatusModel, compact: Bool) {
         self.model = model
@@ -311,6 +350,12 @@ final class MascotView: NSView {
             Answerer.log(String(format: "tap at x=%.0f y=%.0f (view %.0f wide) → %@; pills: ", p.x, p.y, bounds.width, hit?.label ?? "no pill")
                 + Renderer.pillRects.map { String(format: "%@ x %.0f–%.0f", $0.label, $0.rect.minX, $0.rect.maxX) }.joined(separator: ", "))
             if let hit { onPill(hit.label); return }
+            if !Renderer.pillRects.isEmpty {
+                // Buttons are showing: a tap that misses them was probably meant for one, so ignore it.
+                // Tapping the mascot itself still jumps to Claude (never the details view).
+                if p.x < Renderer.textStartX { onJump?() }
+                return
+            }
         }
         onTap?()
     }
@@ -397,6 +442,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         // Plan limits straight from Anthropic (same as /usage), so they work without a terminal session.
         UsageFetcher.shared.start()
         Answerer.logTrust()
+        SetupStatus.start()
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification,
                                                           object: nil, queue: .main) { _ in UsageFetcher.shared.fetch() }
         let titleFont = NSFont.systemFont(ofSize: 14, weight: .semibold)
@@ -413,11 +459,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
             self?.showBar()
             self?.fullView.detailsUntil = CACurrentMediaTime() + 15
         }
-        fullView.onTap = { [weak self] in self?.model.activateFocusApp() }
+        fullView.onTap = { [weak self] in
+            guard let self else { return }
+            let choicesWaiting = self.model.mood == .waiting && !(self.model.detailInfo().0?.pending.last?.options.isEmpty ?? true)
+            if self.fullView.showingDetails { self.fullView.toggleDetails() }          // close details
+            else if !choicesWaiting && self.model.focusAppIsFrontmost() { self.fullView.toggleDetails() }
+            else { self.model.activateFocusApp() }
+        }
+        fullView.onJump = { [weak self] in self?.model.activateFocusApp() }
         fullView.onPill = { [weak self] label in
-            let card = self?.model.detailInfo().0?.pending.last
-            let submit = card?.tool == "AskUserQuestion" && card?.questionCount == 1 && card?.multiSelect == false
-            Answerer.press(label, submit: submit) { self?.model.activateFocusApp() }   // not finished → jump to Claude
+            guard let self else { return }
+            let mode: Answerer.Mode
+            if self.model.mood == .waiting, let card = self.model.detailInfo().0?.pending.last, card.tool == "AskUserQuestion" {
+                mode = card.questionCount == 1 && !card.multiSelect ? .cardSubmit : .cardSelect
+            } else {
+                mode = .button          // a next-step box button: pressing it is the whole answer
+            }
+            Answerer.press(label, mode: mode) { [weak self] in self?.model.activateFocusApp() }   // not finished → jump to Claude
         }
         fullView.onLongPress = { [weak self] in self?.fullView.toggleDetails() }
 

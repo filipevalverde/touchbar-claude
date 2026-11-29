@@ -18,40 +18,33 @@ A little Claude guy on your MacBook Touch Bar that shows what Claude Code is doi
 
 ## Tap and hold
 
-- **Tap** the mascot to jump back to your Claude session.
-- **Hold** the mascot to see more: the model, how much context is used, and your usage limits.
+- **Tap** the mascot to jump back to your Claude session. It restores a minimized or closed window, or opens Claude if it isn't running.
+- **Tap** while Claude is already in front to see details: the model and your plan limits. They stay up until Claude's status changes.
+- **Hold** the mascot to see details any time.
+- When Claude asks you to choose, the answers show up as buttons. **Tap one** to answer right from the Touch Bar (needs the Accessibility permission from setup).
+
+Limit bars turn yellow when you're on pace to run out around the reset, and red when you'll run out well before it or are above 90%.
 
 <img width="1085" height="30" alt="Touch Bar Shot 2026-11-20 at 5 14 20 PM" src="https://github.com/user-attachments/assets/3831dce5-7ea0-47c0-8e76-859f89dd1ff4" />
 
 ## Install
 
-Open Terminal and go to the project folder:
+Paste this into Terminal:
+
 ```bash
-cd path/to/touchbar-claude
+curl -fsSL https://raw.githubusercontent.com/murdrd00/touchbar-claude/main/setup.sh | bash
 ```
 
-Run the installer. It builds the app, sets up the Claude Code hooks and starts it:
-```bash
-./install.sh
-```
+It walks you through each step, tells you before macOS asks for anything, and says when it's safe to close the window. Run the same command again to update.
 
-To have it start on its own every time you log in, run this once instead:
-```bash
-./install.sh --login
-```
-
-## Everyday use
-
-You only need to install once. After that:
-
-- **Start it** (for example after restarting your Mac): `open "build/Touchbar Claude.app"`
-- **After changing the code:** `./build.sh`, then quit Touchbar Claude from its menu bar icon and open it again
-- **Preview an animation:** menu bar icon → Preview animation
-- **Stop it:** menu bar icon → Quit Touchbar Claude
-
-<img width="307" height="233" alt="image" src="https://github.com/user-attachments/assets/55aa0922-937b-41c1-bb30-450b2f58749b" />
+You'll need a Mac with a Touch Bar and Claude Code (or the Claude desktop app). If Apple's Command Line Tools aren't installed, setup offers to install them.
 
 ## Uninstall
+
 ```bash
-./install.sh --uninstall
+curl -fsSL https://raw.githubusercontent.com/murdrd00/touchbar-claude/main/setup.sh | bash -s -- --uninstall
 ```
+
+## Working on the code
+
+From a clone: `./build.sh` rebuilds, `./install.sh` builds and installs the hooks, `./install.sh --uninstall` removes them. With an Apple Development signing identity on your Mac, rebuilds keep their permissions.

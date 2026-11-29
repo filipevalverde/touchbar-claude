@@ -16,8 +16,13 @@ enum Answerer {
     }
 
     /// `fallback` runs on the main thread when nothing was pressed.
-    /// `submit`: also press the card's Submit button after selecting (single question, single choice only).
-    static func press(_ label: String, submit: Bool, fallback: @escaping () -> Void) {
+    enum Mode {
+        case cardSubmit   // choice card, one question, one answer: select it, then press Submit
+        case cardSelect   // choice card with several questions or answers: select it, you finish in the app
+        case button       // a plain button (the next-step box): pressing it is the answer
+    }
+
+    static func press(_ label: String, mode: Mode, fallback: @escaping () -> Void) {
         // Asks macOS to show its "allow Accessibility" dialog the first time; false until granted.
         let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
         guard AXIsProcessTrustedWithOptions(opts) else {
@@ -35,14 +40,19 @@ enum Answerer {
             AXUIElementSetMessagingTimeout(root, 1.0)
             // Electron/Chromium only builds its accessibility tree once an assistive client asks for it.
             AXUIElementSetAttributeValue(root, "AXManualAccessibility" as CFString, kCFBooleanTrue)
-            var matches = find(label, in: root)
+            let roles: Set<String> = mode == .button ? ["AXButton"] : optionRoles
+            var matches = find(label, in: root, roles: roles)
             if matches.isEmpty {                // the tree may still be building on the first request
                 Thread.sleep(forTimeInterval: 0.4)
-                matches = find(label, in: root)
+                matches = find(label, in: root, roles: roles)
             }
+            // An exact label beats "starts with" (e.g. a question that begins with the button's words).
+            let exact = matches.filter(\.exact)
+            if !exact.isEmpty { matches = exact }
             if matches.count == 1, AXUIElementPerformAction(matches[0].element, kAXPressAction as CFString) == .success {
+                if mode == .button { log("pressed \"\(label)\" (\(matches[0].desc))"); return }
                 log("selected \"\(label)\" (\(matches[0].desc))")
-                guard submit else {
+                guard mode == .cardSubmit else {
                     log("several questions or multi-select: left Submit for you")
                     DispatchQueue.main.async(execute: fallback); return
                 }
@@ -62,7 +72,7 @@ enum Answerer {
         }
     }
 
-    private struct Match { let element: AXUIElement; let desc: String }
+    private struct Match { let element: AXUIElement; let desc: String; let exact: Bool }
 
     /// Breadth-first search of Claude's windows for pressable elements whose name is the label.
     private static let optionRoles: Set<String> = ["AXButton", "AXRadioButton", "AXCheckBox", "AXMenuItem", "AXCell", "AXRow", "AXGroup", "AXLink"]
@@ -80,7 +90,8 @@ enum Answerer {
                     .compactMap { attr(el, $0) as? String }.map(norm).filter { !$0.isEmpty }
                 // Chromium often names a button by all its text, e.g. "Label Description", so accept a prefix too.
                 if names.contains(where: { $0 == want || $0.hasPrefix(want) }), canPress(el) {
-                    out.append(Match(element: el, desc: "\(role) \"\(names.first.map { String($0.prefix(60)) } ?? "")\""))
+                    out.append(Match(element: el, desc: "\(role) \"\(names.first.map { String($0.prefix(60)) } ?? "")\"",
+                                     exact: names.contains(want)))
                     continue                    // don't also match its own children
                 }
             }

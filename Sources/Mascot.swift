@@ -750,8 +750,12 @@ enum Renderer {
     /// Where each choice pill was last drawn on the full bar (view coordinates), for tap hit-testing.
     static var pillRects: [(rect: NSRect, label: String)] = []
 
+    /// Left edge of the text column on the full bar; anything left of it is the mascot.
+    static var textStartX: CGFloat = 0
+
     private static func drawText(_ sc: Scene, x: CGFloat, maxX: CGFloat, bounds: CGRect) {
         pillRects = []
+        textStartX = x
         let title = NSAttributedString(string: sc.title, attributes: [
             .font: NSFont.systemFont(ofSize: 14, weight: .semibold),
             .foregroundColor: NSColor.white,

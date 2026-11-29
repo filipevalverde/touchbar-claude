@@ -3,6 +3,7 @@
 #   ./install.sh            build + hooks + launch
 #   ./install.sh --login    also start Touchbar Claude automatically when you log in
 #   ./install.sh --uninstall
+#   ./install.sh --hooks-only   just (re)install the Claude Code hooks (used by setup.sh)
 set -e
 cd "$(dirname "$0")"
 HOOK_DIR="$HOME/.claude/claudebar"
@@ -29,7 +30,7 @@ PY
   exit 0
 fi
 
-./build.sh
+[ "$1" = "--hooks-only" ] || ./build.sh
 mkdir -p "$HOOK_DIR"
 # Point the hook at this copy of the app, wherever the repo lives.
 APP_PATH="$(pwd)/build/Touchbar Claude.app"
@@ -85,6 +86,7 @@ PLIST
   echo "Touchbar Claude will start at login."
 fi
 
+[ "$1" = "--hooks-only" ] && exit 0
 pkill -x TouchbarClaude 2>/dev/null || true
 sleep 0.5
 open "build/Touchbar Claude.app"

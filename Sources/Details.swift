@@ -51,6 +51,7 @@ struct SessionDetails {
     var project = ""
     var branch = ""
     var pending: [PendingTool] = []   // tool calls with no result yet, oldest first
+    var nextStep: [String] = []        // buttons in the app's "next step" box after a reply; cleared by your next message
 
 
     var modelName: String { Self.prettyModel(model) }
@@ -109,9 +110,9 @@ final class TranscriptReader {
         if (obj["isSidechain"] as? Bool) == true { return }   // subagent traffic: not the main context
         if type == "user", let msg = obj["message"] as? [String: Any] {
             // Count real prompts, not tool results (those are also "user" messages).
-            if msg["content"] is String { d.prompts += 1; d.pending.removeAll() }
+            if msg["content"] is String { d.prompts += 1; d.pending.removeAll(); d.nextStep = [] }
             else if let arr = msg["content"] as? [[String: Any]] {
-                if arr.contains(where: { $0["type"] as? String == "text" }) { d.prompts += 1 }
+                if arr.contains(where: { $0["type"] as? String == "text" }) { d.prompts += 1; d.nextStep = [] }
                 let done = Set(arr.compactMap { $0["type"] as? String == "tool_result" ? $0["tool_use_id"] as? String : nil })
                 if !done.isEmpty { d.pending.removeAll { done.contains($0.id) } }
             }
@@ -120,7 +121,13 @@ final class TranscriptReader {
         if let m = msg["model"] as? String, m.hasPrefix("claude") { d.model = m }
         for b in (msg["content"] as? [[String: Any]]) ?? [] where b["type"] as? String == "tool_use" {
             if let id = b["id"] as? String, let name = b["name"] as? String {
-                d.pending.append(PendingTool(id: id, tool: name, input: (b["input"] as? [String: Any]) ?? [:]))
+                let input = (b["input"] as? [String: Any]) ?? [:]
+                if name.hasSuffix("ccd_turn__wrap_up") {
+                    // Reply buttons only: built-in app actions draw their own text, which we can't know.
+                    d.nextStep = ((input["actions"] as? [[String: Any]]) ?? [])
+                        .filter { $0["action"] == nil }.compactMap { $0["label"] as? String }
+                }
+                d.pending.append(PendingTool(id: id, tool: name, input: input))
                 if d.pending.count > 20 { d.pending.removeFirst() }
             }
         }
