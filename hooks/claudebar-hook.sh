@@ -5,6 +5,13 @@
 # Must stay silent on stdout (UserPromptSubmit output would be added to the prompt).
 
 state="$1"
+
+# Launch Touchbar Claude when a Claude Code session starts, instead of at login.
+# install.sh fills in __TOUCHBAR_CLAUDE_APP__ with this repo's build/Touchbar Claude.app.
+# SessionStart passes "idle". Backgrounded + silenced: hooks must not print or block.
+if [ "$state" = "idle" ] && ! pgrep -x TouchbarClaude >/dev/null 2>&1; then
+  open -g "__TOUCHBAR_CLAUDE_APP__" >/dev/null 2>&1 &
+fi
 dir="$HOME/.claude/claudebar/sessions"
 mkdir -p "$dir" 2>/dev/null
 
@@ -46,6 +53,12 @@ fi
 
 if [ "$state" = "end" ]; then
   rm -f "$f" "$HOME/.claude/claudebar/meta/$sid"
+  # Quit Touchbar Claude when the last Claude Code session closes.
+  # Skip /clear: it ends a session and starts a new one right away.
+  reason=$(field reason); case "$reason" in *"Could not extract"*) reason="" ;; esac
+  if [ "$reason" != "clear" ] && [ -z "$(ls -A "$dir" 2>/dev/null)" ]; then
+    pkill -x TouchbarClaude >/dev/null 2>&1
+  fi
   exit 0
 fi
 

@@ -100,9 +100,12 @@ final class StatusModel {
 
     var working: [Session] {
         let now = Date().timeIntervalSince1970
-        return sessions.filter { $0.state == "working" && now - $0.updated < Self.staleWorking }
+        return sessions.filter { $0.state == "working" && !Self.asksUser($0) && now - $0.updated < Self.staleWorking }
     }
-    var waiting: [Session] { sessions.filter { $0.state == "waiting" } }
+    // A choice card (AskUserQuestion) means Claude is waiting for you from the moment it opens.
+    // Claude Code's own "waiting" notification for it can arrive seconds later, so don't wait for that.
+    var waiting: [Session] { sessions.filter { $0.state == "waiting" || Self.asksUser($0) } }
+    private static func asksUser(_ s: Session) -> Bool { s.state == "working" && s.tool == "AskUserQuestion" }
     var done: [Session] {
         let now = Date().timeIntervalSince1970
         return sessions.filter { $0.state == "done" && now - $0.since < Self.doneHold }
@@ -154,6 +157,7 @@ final class StatusModel {
     /// Brings the app running the focus session to the front (Terminal, iTerm, VS Code, Claude...).
     func activateFocusApp() {
         var target: NSRunningApplication?
+        var bundleId: String?
         if let sid = focusSession?.id {
             let meta = Self.dir.deletingLastPathComponent().appendingPathComponent("meta/\(sid)")
             let lines = (try? String(contentsOf: meta, encoding: .utf8))?
@@ -161,14 +165,17 @@ final class StatusModel {
             // Walk up from the first ancestor still alive to the GUI app that owns it.
             let pids = (lines.count > 3 ? lines[3] : "").split(separator: " ").compactMap { pid_t($0) }
             if let live = pids.first(where: { kill($0, 0) == 0 }) { target = Self.guiApp(above: live) }
-            if target == nil, lines.count > 2, !lines[2].isEmpty {
-                target = NSRunningApplication.runningApplications(withBundleIdentifier: lines[2]).first
-            }
+            if lines.count > 2, !lines[2].isEmpty { bundleId = lines[2] }
         }
-        if target == nil {   // no session info: fall back to the Claude desktop app if it's open
-            target = NSRunningApplication.runningApplications(withBundleIdentifier: "com.anthropic.claudefordesktop").first
+        // Like clicking the app's Dock icon: brings it forward, restores minimized or closed
+        // windows (the "reopen" event), and launches it if it isn't running at all.
+        let id = bundleId ?? "com.anthropic.claudefordesktop"
+        guard let url = target?.bundleURL ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) else { return }
+        let cfg = NSWorkspace.OpenConfiguration()
+        cfg.activates = true
+        NSWorkspace.shared.openApplication(at: url, configuration: cfg) { _, err in
+            if let err { NSLog("TouchbarClaude tap: %@", err.localizedDescription) }
         }
-        target?.activate(options: [.activateIgnoringOtherApps, .activateAllWindows])
     }
 
     private static func guiApp(above pid: pid_t) -> NSRunningApplication? {
@@ -199,6 +206,10 @@ final class StatusModel {
             return Scene(mood: .idle, t: t, title: "Ready", subtitle: "Waiting for your prompt")
         case .waiting:
             let n = waiting.count
+            if n == 1, !isPreview, let p = detailInfo().0?.pending.last {
+                return Scene(mood: .waiting, t: t, title: "Needs you",
+                             subtitle: p.options.isEmpty ? p.summary : "", options: p.options)
+            }
             return Scene(mood: .waiting, t: t, title: "Needs you",
                          subtitle: n > 1 ? "\(n) sessions are asking for permission" : "Claude is asking for permission")
         case .working:
@@ -265,6 +276,7 @@ final class MascotView: NSView {
     let model: StatusModel
     let compact: Bool
     var onTap: (() -> Void)?
+    var onPill: ((String) -> Void)?      // a choice-card pill was tapped (full bar only)
     var onLongPress: (() -> Void)?
     private var swallowTap = false
     /// Full bar only: show model / context / usage instead of the status text.
@@ -277,7 +289,7 @@ final class MascotView: NSView {
         self.compact = compact
         super.init(frame: NSRect(x: 0, y: 0, width: compact ? 46 : MascotView.fullWidth, height: 30))
         wantsLayer = true
-        let tap = NSClickGestureRecognizer(target: self, action: #selector(tapped))
+        let tap = NSClickGestureRecognizer(target: self, action: #selector(tapped(_:)))
         tap.allowedTouchTypes = .direct
         addGestureRecognizer(tap)
         let hold = NSPressGestureRecognizer(target: self, action: #selector(held(_:)))
@@ -291,8 +303,15 @@ final class MascotView: NSView {
     override var isFlipped: Bool { true }
     override var intrinsicContentSize: NSSize { NSSize(width: compact ? 46 : Self.fullWidth, height: 30) }
 
-    @objc private func tapped() {
+    @objc private func tapped(_ g: NSClickGestureRecognizer) {
         if swallowTap { swallowTap = false; return }   // the finger-up that ended a long press
+        if !compact, !showingDetails, let onPill {
+            let p = g.location(in: self)
+            let hit = Renderer.pillRects.first(where: { $0.rect.contains(p) })
+            Answerer.log(String(format: "tap at x=%.0f y=%.0f (view %.0f wide) → %@; pills: ", p.x, p.y, bounds.width, hit?.label ?? "no pill")
+                + Renderer.pillRects.map { String(format: "%@ x %.0f–%.0f", $0.label, $0.rect.minX, $0.rect.maxX) }.joined(separator: ", "))
+            if let hit { onPill(hit.label); return }
+        }
         onTap?()
     }
 
@@ -306,6 +325,7 @@ final class MascotView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         guard let c = NSGraphicsContext.current?.cgContext else { return }
         if showingDetails {
+            if !compact { Renderer.pillRects = [] }       // no pills while the details view is up
             Renderer.draw(c, bounds: NSRect(x: 0, y: 0, width: 46, height: bounds.height), scene: model.scene(), compact: true)
             let (d, l) = model.detailInfo()
             DetailsRenderer.draw(c, bounds: bounds, details: d, limits: l)
@@ -371,7 +391,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         set { UserDefaults.standard.set(newValue, forKey: "autoShow") }
     }
 
+    @objc func refreshLimits() { UsageFetcher.shared.retry() }
+
     func applicationDidFinishLaunching(_ n: Notification) {
+        // Plan limits straight from Anthropic (same as /usage), so they work without a terminal session.
+        UsageFetcher.shared.start()
+        Answerer.logTrust()
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification,
+                                                          object: nil, queue: .main) { _ in UsageFetcher.shared.fetch() }
         let titleFont = NSFont.systemFont(ofSize: 14, weight: .semibold)
         Renderer.workingTitleWidth = SpinnerVerbs.all
             .map { NSAttributedString(string: $0 + "...", attributes: [.font: titleFont]).size().width }
@@ -387,6 +414,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
             self?.fullView.detailsUntil = CACurrentMediaTime() + 15
         }
         fullView.onTap = { [weak self] in self?.model.activateFocusApp() }
+        fullView.onPill = { [weak self] label in
+            let card = self?.model.detailInfo().0?.pending.last
+            let submit = card?.tool == "AskUserQuestion" && card?.questionCount == 1 && card?.multiSelect == false
+            Answerer.press(label, submit: submit) { self?.model.activateFocusApp() }   // not finished → jump to Claude
+        }
         fullView.onLongPress = { [weak self] in self?.fullView.toggleDetails() }
 
         bar = NSTouchBar()
@@ -464,8 +496,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         let p = menu.addItem(withTitle: "Preview animation", action: nil, keyEquivalent: "")
         menu.setSubmenu(previewMenu, for: p)
         menu.addItem(.separator())
+        menu.addItem(withTitle: "Refresh limits", action: #selector(refreshLimits), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Quit Touchbar Claude", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         statusItem.menu = menu
+        // Hidden by default; bring it back with: defaults write com.touchbarclaude.app showMenuBarIcon -bool true
+        statusItem.isVisible = UserDefaults.standard.bool(forKey: "showMenuBarIcon")
     }
 
     func menuWillOpen(_ menu: NSMenu) {

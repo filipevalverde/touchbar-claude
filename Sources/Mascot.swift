@@ -29,6 +29,7 @@ struct Scene {
     var t: Double          // seconds since this mood started
     var title: String
     var subtitle: String
+    var options: [String] = []   // choice-card answers, drawn as pills (display only)
 }
 
 // MARK: - Geometry & palette
@@ -746,7 +747,11 @@ enum Renderer {
 
     static var workingTitleWidth: CGFloat = 82
 
+    /// Where each choice pill was last drawn on the full bar (view coordinates), for tap hit-testing.
+    static var pillRects: [(rect: NSRect, label: String)] = []
+
     private static func drawText(_ sc: Scene, x: CGFloat, maxX: CGFloat, bounds: CGRect) {
+        pillRects = []
         let title = NSAttributedString(string: sc.title, attributes: [
             .font: NSFont.systemFont(ofSize: 14, weight: .semibold),
             .foregroundColor: NSColor.white,
@@ -765,7 +770,37 @@ enum Renderer {
         // spinner verb plus "..."), so it doesn't jump as the words and dots change.
         let titleCol = sc.mood == .working ? workingTitleWidth : title.size().width
         let subX = x + titleCol + 10
+        if !sc.options.isEmpty { drawPills(sc.options, x: subX, maxX: maxX, bounds: bounds); return }
         sub.draw(with: NSRect(x: subX, y: y + (th - sub.size().height) / 2 + 0.5, width: max(0, maxX - subX), height: sub.size().height),
                  options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+    }
+
+    /// Choice-card answers styled like the app's buttons: the first one light, the rest dark.
+    /// Display only: tapping anywhere still jumps to Claude, where you answer.
+    private static func drawPills(_ options: [String], x: CGFloat, maxX: CGFloat, bounds: CGRect) {
+        let font = NSFont.systemFont(ofSize: 12, weight: .medium)
+        let h: CGFloat = 20, padX: CGFloat = 9, gap: CGFloat = 6
+        var px = x
+        for (i, raw) in options.enumerated() {
+            let label = raw.count > 22 ? String(raw.prefix(21)) + "…" : raw
+            let first = i == 0
+            let str = NSAttributedString(string: label, attributes: [
+                .font: font, .foregroundColor: first ? NSColor.black : NSColor.white])
+            let w = ceil(str.size().width) + padX * 2
+            if px + w > maxX {                      // out of room: say how many are hidden
+                let more = NSAttributedString(string: "+\(options.count - i)", attributes: [
+                    .font: font, .foregroundColor: NSColor(white: 1, alpha: 0.5)])
+                if px + more.size().width <= maxX { more.draw(at: NSPoint(x: px, y: bounds.midY - more.size().height / 2)) }
+                break
+            }
+            let r = NSRect(x: px, y: bounds.midY - h / 2, width: w, height: h)
+            let path = NSBezierPath(roundedRect: r, xRadius: 6, yRadius: 6)
+            (first ? NSColor(white: 0.96, alpha: 1) : NSColor(white: 0.18, alpha: 1)).setFill()
+            path.fill()
+            if !first { NSColor(white: 1, alpha: 0.22).setStroke(); path.lineWidth = 1; path.stroke() }
+            str.draw(at: NSPoint(x: r.minX + padX, y: r.midY - str.size().height / 2))
+            pillRects.append((r.insetBy(dx: -gap / 2, dy: -6), raw))   // a little extra room for fingers
+            px += w + gap
+        }
     }
 }

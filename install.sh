@@ -31,7 +31,9 @@ fi
 
 ./build.sh
 mkdir -p "$HOOK_DIR"
-cp hooks/claudebar-hook.sh "$HOOK_DIR/claudebar-hook.sh"
+# Point the hook at this copy of the app, wherever the repo lives.
+APP_PATH="$(pwd)/build/Touchbar Claude.app"
+sed "s|__TOUCHBAR_CLAUDE_APP__|$APP_PATH|" hooks/claudebar-hook.sh > "$HOOK_DIR/claudebar-hook.sh"
 chmod +x "$HOOK_DIR/claudebar-hook.sh"
 cp hooks/claudebar-statusline.sh "$HOOK_DIR/claudebar-statusline.sh"
 chmod +x "$HOOK_DIR/claudebar-statusline.sh"
