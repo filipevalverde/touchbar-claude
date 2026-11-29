@@ -19,6 +19,8 @@ A little Claude on your MacBook Touch Bar that shows what Claude Code is doing.
 
 He hangs out, and every so often does something.
 
+His plant is a new one each day. It starts as a sprout and grows while you're at your Mac with Claude open, blooming after about a usual day's work.
+
 ![Idle animations](docs/images/idle.png)
 
 ## When the Touch Bar dims

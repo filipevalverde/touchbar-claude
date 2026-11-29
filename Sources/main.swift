@@ -56,10 +56,13 @@ final class StatusModel {
     private var preview: (mood: Mood, until: Double)?
     var onMoodChange: ((Mood) -> Void)?
 
+    let plant = PlantTracker()
+
     func tick() {
         let now = CACurrentMediaTime()
         guard now - lastPoll >= 0.4 else { return }
         lastPoll = now
+        plant.tick(active: idleSeconds() < 60)          // you've touched the keyboard/trackpad in the last minute
         sessions = Self.readSessions()
         var m = computeMood()
         if let p = preview {
@@ -287,6 +290,9 @@ final class StatusModel {
         updateSleep()
         var sc = awakeScene()
         sc.seed = idleSeed
+        sc.plantSpecies = plant.species
+        sc.plantGrowth = plant.growth
+        sc.plantPopT = CACurrentMediaTime() - plant.stageChangedAt
         sc.ideaIntro = mood == .done && ideaIntro && preview == nil
         sc.hour = currentHour()
         let now = CACurrentMediaTime()
@@ -356,11 +362,15 @@ final class StatusModel {
             if let s = done.max(by: { $0.since < $1.since }), !isPreview, s.workStart > 0, s.since > s.workStart {
                 sub = "Finished in \(Self.duration(s.since - s.workStart))"
             }
+            // Seconds until Done hands back to idle, so he can put the flag away first.
+            let left = done.map { Self.doneHold - (now - $0.since) }.max() ?? 99
             if !isPreview, let next = detailInfo().0?.nextStep, !next.isEmpty {
                 // No "Done!" next to buttons: the label vanishing later would slide them under your finger.
-                return Scene(mood: .done, t: t, title: "", subtitle: "", options: next)
+                var sc = Scene(mood: .done, t: t, title: "", subtitle: "", options: next); sc.doneLeft = left
+                return sc
             }
-            return Scene(mood: .done, t: t, title: "Done!", subtitle: sub)
+            var sc = Scene(mood: .done, t: t, title: "Done!", subtitle: sub); sc.doneLeft = left
+            return sc
         }
     }
 
@@ -575,6 +585,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
     }
 
     @objc func refreshLimits() { UsageFetcher.shared.retry() }
+
+    func applicationWillTerminate(_ n: Notification) { model.plant.save() }
 
     func applicationDidFinishLaunching(_ n: Notification) {
         // Plan limits straight from Anthropic (same as /usage), so they work without a terminal session.

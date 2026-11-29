@@ -38,6 +38,10 @@ struct Scene {
     var prevTool = ""            // the one before, so he can blend from one activity to the next
     var toolT: Double = 99       // seconds since the tool changed
     var ideaIntro = false        // done: finished while thinking, so a lightbulb moment comes first
+    var doneLeft: Double = 99    // done: seconds until it hands back to idle (he puts the flag away first)
+    var plantSpecies = 0         // today's plant
+    var plantGrowth: Double = 1  // 0 = a sprout in a pot ... 1 = in bloom
+    var plantPopT: Double = 99   // seconds since it last grew a stage (a little pop)
 }
 
 // MARK: - Geometry & palette
@@ -83,6 +87,16 @@ private enum C {
     static let leafDark = rgb(0x4E9A45)
     static let pot = rgb(0xB46A4C)
     static let pink = rgb(0xF08FB8)
+    static let potDark = rgb(0x8E4F37)
+    static let leafBright = rgb(0xB5E39A)
+    static let tulip = rgb(0xE0565B)
+    static let tulipDark = rgb(0xB83F48)
+    static let roseDark = rgb(0x9A2C38)
+    static let cactus = rgb(0x5FAE7A)
+    static let cactusDark = rgb(0x468E60)
+    static let sage = rgb(0x8FAE8B)
+    static let lav = rgb(0xB39AE8)
+    static let lavDark = rgb(0x8466C9)
     static let coffee = rgb(0x6B4430)
     static let lens = rgb(0x15151A)
     static let bug = rgb(0x6FB7E8)
@@ -262,6 +276,9 @@ private func thinkPose(_ t: Double) -> Pose {
     return p
 }
 
+/// How long putting the flag away takes, at the very end of "Done!".
+let flagAwayDuration = 0.9
+
 /// The lightbulb moment that ends a think, just before "Done!".
 let ideaDuration = 1.0
 private func ideaPose(_ t: Double) -> Pose {
@@ -342,8 +359,8 @@ private func toolPose(_ t: Double) -> Pose {
 // a butterfly chase or a ball kick, which end where a normal walk would. Everything is a pure
 // function of time, like the rest of his animation, so it stays smooth and repeatable.
 
-enum IdleAct { case stretch, wave, dance, pushups, watch, coffee, juggle, book, sneeze, bubblegum, shades, nightYawn, water }
-enum IdleWalk { case normal, moonwalk, chaseBug, kickBall }
+enum IdleAct { case stretch, wave, dance, jumpingJacks, watch, coffee, juggle, book, sneeze, bubblegum, bubbles, shades, nightYawn, water }
+enum IdleWalk { case normal, hops, chaseBug, kickBall }
 
 private let actSlot = 4.6
 private let idleCycleHalf = actSlot + idleHalf
@@ -354,13 +371,14 @@ private func actDuration(_ a: IdleAct) -> Double {
     case .stretch: return 2.8
     case .wave: return 2.6
     case .dance: return 3.6
-    case .pushups: return 3.9
+    case .jumpingJacks: return 3.4
     case .watch: return 2.8
     case .coffee: return 3.8
     case .juggle: return 4.2
     case .book: return 4.4
     case .sneeze: return 2.4
     case .bubblegum: return 4.0
+    case .bubbles: return 4.4
     case .shades: return 4.0
     case .nightYawn: return 3.2
     case .water: return 3.6
@@ -371,7 +389,7 @@ private func actDuration(_ a: IdleAct) -> Double {
 private func rawAct(_ n: Int, seed: Int, hour: Int, roll: inout LCG) -> IdleAct? {
     guard n > 0, roll.next() < 0.75 else { return nil }       // first slot after a change stays calm
     var pool: [(IdleAct, Double)] = [
-        (.stretch, 1), (.wave, 1), (.dance, 1), (.pushups, 0.7), (.watch, 1),
+        (.stretch, 1), (.wave, 1), (.dance, 1), (.jumpingJacks, 0.7), (.watch, 1), (.bubbles, 1),
         (.coffee, hour >= 5 && hour < 11 ? 3 : 0.8),          // morning coffee
         (.juggle, 1), (.book, 1), (.sneeze, 0.6), (.bubblegum, 0.8)]
     if hour >= 12 && hour < 17 { pool.append((.shades, 1.5)) }     // afternoon shades
@@ -401,7 +419,7 @@ private func idlePlan(_ n: Int, seed: Int, hour: Int) -> IdlePlan {
     }
     let w = roll.next()
     var walk = IdleWalk.normal
-    if n % 2 == 1 { if w < 0.18 { walk = .moonwalk } else if w < 0.32 { walk = .chaseBug } }   // walking back
+    if n % 2 == 1 { if w < 0.18 { walk = .hops } else if w < 0.32 { walk = .chaseBug } }       // walking back
     else if n > 0 { if w < 0.16 { walk = .kickBall } else if w < 0.30 { walk = .chaseBug } }   // walking out
     return IdlePlan(act: act, walk: walk)
 }
@@ -478,28 +496,29 @@ private func actPose(_ a: IdleAct, _ x: Double, t: Double) -> Pose {
         p.bodyRot = CGFloat(4 * sin(b / 2) * e)
         p.lArm.dy = CGFloat(-12 * max(0, sin(b)) * e); p.rArm.dy = CGFloat(-12 * max(0, -sin(b)) * e)
         if e > 0.3 { p.eyes = .happy }
-    case .pushups:                                    // down onto his hands, three wobbly reps
-        let down = env(x, 0.5, 3.3, 3.9)
-        let rep = x > 0.6 && x < 3.2 ? pow(sin((x - 0.6) / 2.6 * 3 * .pi), 2) : 0
-        p.bodyDY = CGFloat(16 * down + 6 * rep)
-        for i in 0..<4 { p.legSY[i] = CGFloat(lerp(1, 0.4, down)) }
-        let armDown = CGFloat(26 * down - 6 * rep)
-        p.lArm.dy = armDown; p.rArm.dy = armDown
-        p.lArm.dx = CGFloat(-5 * down); p.rArm.dx = CGFloat(5 * down)
-        p.bodyRot = CGFloat(1.5 * sin(x * 9) * down)
-        if down > 0.5 { p.eyes = .focused }
+    case .jumpingJacks:                               // three jumping jacks: arms up and legs out at the top
+        let e = env(x, 0.25, 3.0, 3.4)
+        let air = max(0, sin(x * 2 * .pi * 1.0 - 0.4)) * e
+        p.gy = CGFloat(-10 * air)
+        p.bodyDY = CGFloat(3 * (e - air) * 0.6)            // a little dip on each landing
+        p.lArm.dy = CGFloat(-18 * air); p.rArm.dy = p.lArm.dy
+        p.lArm.rot = CGFloat(40 * air); p.rArm.rot = CGFloat(-40 * air)
+        p.legHipPivot = true
+        let spread: [CGFloat] = [12, 6, -6, -12]
+        for i in 0..<4 { p.legRot[i] = spread[i] * CGFloat(air) }
+        if e > 0.5 { p.eyes = .happy }
     case .watch:                                      // raises his wrist, looks, nods, "oh!"
         let k = env(x, 0.45, 2.2, 2.8)
         p.rArm.dy = CGFloat(-12 * k); p.rArm.dx = CGFloat(4 * k); p.rArm.rot = CGFloat(-30 * k)
         p.eyeDX = CGFloat(4 * k); p.eyeDY = CGFloat(2 * k)
         if x > 1.3 && x < 1.55 { p.bodyDY += 2 }
         if x > 1.6 && x < 2.1 { p.blink = 1; p.eyeDY = CGFloat(-1 * k) }
-    case .coffee:                                     // holds a mug, sips with eyes closed, happy
+    case .coffee:                                     // mug held in front of his face, lifted to sip
         let hold = env(x, 0.4, 3.3, 3.8)
         let sip = x > 1.0 && x < 2.3 ? sin(.pi * seg(x, 1.0, 2.3)) : 0
-        p.rArm.dy = CGFloat(-4 * hold - 10 * sip); p.rArm.dx = CGFloat(2 * hold - 6 * sip)
-        p.rArm.rot = CGFloat(-10 * hold + 20 * sip)
-        p.eyeDX = CGFloat(3 * hold)
+        p.lArm.dx = CGFloat(4 * hold); p.rArm.dx = CGFloat(-4 * hold)          // hands round the mug
+        p.lArm.dy = CGFloat(8 * hold - 5 * sip); p.rArm.dy = p.lArm.dy
+        p.bodyDY += CGFloat(-1.5 * sip); p.bodyRot = CGFloat(-1.5 * sip)       // tips back a touch
         if sip > 0.3 { p.blink = 0.15 }
         if x > 2.3 && x < 3.2 { p.eyes = .happy }
     case .juggle:                                     // hands bob in turn, eyes on the balls
@@ -514,6 +533,12 @@ private func actPose(_ a: IdleAct, _ x: Double, t: Double) -> Pose {
         p.lArm.dx = CGFloat(-3 * k); p.rArm.dx = CGFloat(3 * k)
         p.lArm.dy = CGFloat(4 * k); p.rArm.dy = p.lArm.dy
         if x > 2.1 && x < 2.35 { p.blink = 0.15 }
+    case .bubbles:                                    // holds up a wand and blows bubbles, twice
+        let k = env(x, 0.4, 3.8, 4.4)
+        p.rArm.dy = CGFloat(-12 * k); p.rArm.dx = CGFloat(-2 * k); p.rArm.rot = CGFloat(-20 * k)
+        let blow = (x > 0.7 && x < 1.3) || (x > 2.2 && x < 2.8)
+        if blow { p.eyes = .focused; p.bodyRot = 2; p.bodyDX = 1.5 }
+        else { p.eyeDX = CGFloat(4 * k); p.eyeDY = CGFloat(-3 * k) }          // watching them float
     case .sneeze:                                     // wind-up... ACHOO, then shakes it off
         let wind = power2InOut(seg(x, 0.1, 1.0))
         var rot = 0.0
@@ -574,16 +599,29 @@ private func walkVariantPose(_ v: IdleWalk, _ w: Double, from x0: CGFloat, dir: 
     switch v {
     case .normal:
         break
-    case .moonwalk:                                   // faces where he came from and glides backwards
-        p.gx = x0 + dir * walkDistance * CGFloat(power1InOut(seg(w, 0.5, D - 0.5)))
-        let e = min(seg(w, 0.3, 0.6), 1 - seg(w, D - 0.6, D - 0.3))
-        let ph = w * 2 * .pi * 1.6
-        for i in 0..<4 { p.legSY[i] = 1 - CGFloat(0.3 * e * max(0, sin(ph + (i % 2 == 0 ? 0 : .pi)))) }
-        p.eyeDX = -4 * dir * CGFloat(min(1, seg(w, 0, 0.3)))
-        p.bodyRot = -3 * dir * CGFloat(e)
-        p.lArm.dy = CGFloat(-3 * sin(ph) * e); p.rArm.dy = CGFloat(3 * sin(ph) * e)
+    case .hops:                                       // crosses in three bouncy hops
+        p.gx = x0
+        for i in 0..<3 {
+            let h0 = 0.45 + Double(i) * 1.35
+            let u = w - h0
+            if u >= 0.95 { p.gx += dir * walkDistance / 3; continue }
+            guard u >= 0 else { break }
+            if u < 0.15 { p.bodyDY = CGFloat(5 * power2Out(seg(u, 0, 0.15))) }          // crouch
+            else if u < 0.75 {                                                            // jump
+                let v = seg(u, 0.15, 0.75)
+                p.gy = CGFloat(-14 * sin(.pi * v))
+                p.gx += dir * walkDistance / 3 * CGFloat(power1InOut(v))
+                p.legHipPivot = true
+                for j in 0..<4 { p.legLift[j] = CGFloat(5 * sin(.pi * v)) }
+            } else {                                                                       // land
+                p.gx += dir * walkDistance / 3
+                p.bodyDY = CGFloat(5 * (1 - power2Out(seg(u, 0.75, 0.95))))
+            }
+            break
+        }
+        p.eyeDX = 4 * dir
+        if w > D - 0.6 { p.eyes = .happy }
         blink(&p, t)
-        if w > D - 0.5 { p.eyes = .happy }
     case .chaseBug:                                   // watches a butterfly, then follows it
         p.gx = x0 + dir * walkDistance * CGFloat(power1InOut(seg(w, 0.9, D - 0.4)))
         stepLegs(&p, w, ease: min(seg(w, 0.9, 1.1), 1 - seg(w, D - 0.6, D - 0.4)))
@@ -779,7 +817,9 @@ private func awakeTop(_ sc: Scene) -> CGFloat {
     let dt = doneTime(sc)
     if dt < 0 { return CGFloat(lerp(Double(G.viewTop), Double(celebrateTop), power2InOut(seg(dt, -0.25, 0)))) }
     if dt <= celebrateDuration { return celebrateTop }
-    return CGFloat(lerp(Double(celebrateTop), -38, power2InOut(seg(dt - celebrateDuration, 0, 0.35))))
+    let waving = lerp(Double(celebrateTop), -38, power2InOut(seg(dt - celebrateDuration, 0, 0.35)))
+    let away = power2InOut(seg(flagAwayDuration - sc.doneLeft, 0, flagAwayDuration))
+    return CGFloat(lerp(waving, Double(G.viewTop), away))          // zoom back as the flag goes away
 }
 
 // MARK: - Sleep (the Touch Bar dims after a minute without input, then goes black)
@@ -901,7 +941,7 @@ enum Renderer {
         switch sc.mood {
         case .idle:
             if compact { drawCompactIdle(c, t, seed: sc.seed); break }
-            drawIdle(c, idleFrame(t, seed: sc.seed, hour: sc.hour), hour: sc.hour, compact: compact)
+            drawIdle(c, idleFrame(t, seed: sc.seed, hour: sc.hour), sc, compact: compact)
 
         case .waiting:
             let p = waitingPose(t)
@@ -923,7 +963,21 @@ enum Renderer {
                 drawStompSprite(c, Int(dt / stompFrame) % 8)
             } else {
                 let tf = dt - celebrateDuration
-                drawMascot(c, flagPose(tf), bodyProp: { c in drawFlag(c, tf) })
+                let away = power2InOut(seg(flagAwayDuration - sc.doneLeft, 0, flagAwayDuration))   // 0 → 1 at the very end
+                if away <= 0 {
+                    drawMascot(c, flagPose(tf), bodyProp: { c in drawFlag(c, tf) })
+                } else {
+                    var rest = Pose(); breathe(&rest, tf)               // what idle starts with
+                    let p = mixPose(flagPose(tf), rest, away)
+                    drawMascot(c, p, bodyProp: { c in
+                        guard away < 1 else { return }
+                        c.saveGState()                                   // flag lowers and tucks away
+                        c.translateBy(x: CGFloat(18 * away), y: CGFloat(34 * away))   // drops away to his right
+                        c.setAlpha(CGFloat(max(0, 1 - away * 1.7)))
+                        drawFlag(c, tf)
+                        c.restoreGState()
+                    })
+                }
             }
         }
     }
@@ -1089,10 +1143,14 @@ enum Renderer {
         let y0 = -110 + 66 * drop                               // shade top
         if lit {                                                // warm glow underneath, only once the lamp is in view
             c.setFillColor(C.gold.copy(alpha: 0.16 * CGFloat(seg(Double(drop), 0.85, 1)))!)
-            c.beginPath()
-            c.move(to: CGPoint(x: 56, y: y0 + 12)); c.addLine(to: CGPoint(x: 94, y: y0 + 12))
-            c.addLine(to: CGPoint(x: 140, y: G.ground)); c.addLine(to: CGPoint(x: 6, y: G.ground))
-            c.closePath(); c.fillPath()
+            let step: CGFloat = 5                                   // stepped, like the rest of him
+            var y = ((y0 + 12) / step).rounded() * step
+            while y < G.ground {
+                let k = (y - (y0 + 12)) / (G.ground - (y0 + 12))
+                let l = ((56 - 50 * k) / step).rounded() * step, r = ((94 + 46 * k) / step).rounded() * step
+                c.fill(CGRect(x: l, y: y, width: r - l, height: min(step, G.ground - y)))
+                y += step
+            }
         }
         fill(c, C.steel, CGRect(x: 74, y: -120, width: 2, height: y0 + 120))       // cord
         fill(c, C.steelDark, CGRect(x: 65, y: y0, width: 20, height: 5))            // shade
@@ -1117,7 +1175,7 @@ enum Renderer {
     }
 
     private static func drawSleepy(_ c: CGContext, _ sc: Scene, compact: Bool) {
-        if sc.mood == .idle && !compact { drawPlant(c, hour: sc.hour, sparkle: -1) }
+        if sc.mood == .idle && !compact { drawPlant(c, species: sc.plantSpecies, growth: sc.plantGrowth, popT: 99, sparkle: -1) }
         let live = livePose(sc, compact: compact)
         if sc.sleep >= 0 {
             // Off to one side? Walk home first so the lamp, cap and Z's have room.
@@ -1270,24 +1328,14 @@ enum Renderer {
         c.restoreGState()
     }
 
-    private static func drawBookLoop(_ c: CGContext, _ t: Double) {
-        drawBook(c, 1.0)                                                   // fully shown, no page turn
-        let u = fmod(t, 3.2)
-        if u > 2.6 {                                                       // turn a page every few seconds
-            let v = seg(u, 2.6, 3.05)
-            let w = CGFloat(24 * abs(cos(.pi * v)))
-            fill(c, C.paper, v < 0.5 ? CGRect(x: 55, y: 27, width: w, height: 19) : CGRect(x: 53 - w, y: 27, width: w, height: 19))
-        }
-    }
+    private static func drawBookLoop(_ c: CGContext, _ t: Double) { drawBook(c, t, loop: true) }
 
     // Magnifying glass in the right hand (arm space).
     private static func drawGlass(_ c: CGContext) {
         fill(c, C.wood, CGRect(x: 104, y: 20, width: 4, height: 14))       // handle
-        c.setFillColor(C.bug.copy(alpha: 0.35)!)
-        c.fillEllipse(in: CGRect(x: 96, y: -4, width: 22, height: 22))     // lens
-        c.setStrokeColor(C.steel); c.setLineWidth(3)
-        c.strokeEllipse(in: CGRect(x: 96, y: -4, width: 22, height: 22))   // rim
-        fill(c, C.paper, CGRect(x: 101, y: 1, width: 4, height: 3))        // glint
+        pixelDisc(c, C.bug.copy(alpha: 0.4)!, cx: 107, cy: 7, r: 11, cell: 3)            // lens
+        pixelDisc(c, C.steel, cx: 107, cy: 7, r: 12.5, cell: 3, ring: 3.2)                 // rim
+        fill(c, C.paper, CGRect(x: 101, y: 1, width: 3, height: 3))        // glint
     }
 
     /// Keyboard in front of him (body space), keys lighting up as he types.
@@ -1375,7 +1423,7 @@ enum Renderer {
         let period = 18.0
         let n = Int(floor(max(0, t) / period))
         let u = max(0, t) - Double(n) * period - 6       // the act starts 6 s into each period
-        let calm: [IdleAct] = [.watch, .nightYawn, .sneeze, .bubblegum, .stretch, .shades]
+        let calm: [IdleAct] = [.watch, .nightYawn, .sneeze, .bubblegum, .bubbles, .stretch, .shades]
         var roll = LCG(seed &* 17 &+ n &* 131)
         let act = calm[Int(roll.next() * Double(calm.count)) % calm.count]
         guard n > 0 || t > 6, u >= 0, u < actDuration(act) else {
@@ -1388,6 +1436,7 @@ enum Renderer {
         var armProp: ((CGContext) -> Void)?
         switch act {
         case .watch: armProp = { c in drawWatch(c) }
+        case .bubbles: armProp = { c in drawWand(c) }
         case .bubblegum: bodyProp = { c in drawGum(c, u) }
         case .shades: bodyProp = { c in drawShades(c, u, p) }
         default: break
@@ -1395,15 +1444,16 @@ enum Renderer {
         drawMascot(c, p, prop: armProp, bodyProp: bodyProp)
     }
 
-    private static func drawIdle(_ c: CGContext, _ f: IdleFrame, hour: Int, compact: Bool) {
+    private static func drawIdle(_ c: CGContext, _ f: IdleFrame, _ sc: Scene, compact: Bool) {
         var p = f.pose
         if compact { p.gx = 0 } else { lastIdleGX = p.gx }
         let x = f.actT
-        if !compact { drawPlant(c, hour: hour, sparkle: f.act == .water ? x : -1) }
+        if !compact { drawPlant(c, species: sc.plantSpecies, growth: sc.plantGrowth, popT: sc.plantPopT, sparkle: f.act == .water ? x : -1) }
         var armProp: ((CGContext) -> Void)?
         var bodyProp: ((CGContext) -> Void)?
         switch f.act {
-        case .coffee?: armProp = { c in drawMug(c, x) }
+        case .coffee?: bodyProp = { c in drawMug(c, x) }
+        case .bubbles?: armProp = { c in drawWand(c) }
         case .watch?: armProp = { c in drawWatch(c) }
         case .water?: armProp = { c in drawCan(c) }
         case .book?: bodyProp = { c in drawBook(c, x) }
@@ -1419,6 +1469,7 @@ enum Renderer {
         case .juggle?: drawJuggleBalls(c, x)
         case .sneeze?: drawSneeze(c, x)
         case .water?: drawDrops(c, x)
+        case .bubbles?: drawBubbles(c, x)
         default: break
         }
         c.restoreGState()
@@ -1431,45 +1482,225 @@ enum Renderer {
 
     private static func fill(_ c: CGContext, _ col: CGColor, _ r: CGRect) { c.setFillColor(col); c.fill(r) }
 
-    /// A potted plant past the right end of his walk: a sprout at 6am, flowering by evening.
-    private static func drawPlant(_ c: CGContext, hour: Int, sparkle: Double) {
-        let stage = hour < 6 ? 0.05 : min(1, Double(hour - 6) / 13)
-        let x: CGFloat = 196, ground = G.ground
-        let h = CGFloat(6 + 34 * stage)
-        fill(c, C.leafDark, CGRect(x: x + 9, y: ground - 12 - h, width: 3, height: h))
-        let pairs = Int(1 + 3 * stage)
-        for i in 0..<pairs {
-            let ly = ground - 16 - CGFloat(i) * 9
-            fill(c, C.leaf, CGRect(x: x + 2, y: ly, width: 7, height: 4))
-            fill(c, C.leaf, CGRect(x: x + 12, y: ly - 4, width: 7, height: 4))
+    /// A disc (or, with `ring`, just its outline) built from square cells, so round things match his
+    /// blocky look. The centre snaps to the cell grid, so moving ones step like pixel art too.
+    private static func pixelDisc(_ c: CGContext, _ col: CGColor, cx: CGFloat, cy: CGFloat, r: CGFloat,
+                                  cell: CGFloat, ring: CGFloat = 0) {
+        let x0 = (cx / cell).rounded() * cell, y0 = (cy / cell).rounded() * cell
+        let n = Int(ceil(r / cell))
+        c.setFillColor(col)
+        for gy in -n..<n {
+            for gx in -n..<n {
+                let px = (CGFloat(gx) + 0.5) * cell, py = (CGFloat(gy) + 0.5) * cell
+                let d = (px * px + py * py).squareRoot()
+                guard d <= r, ring == 0 || d >= r - ring else { continue }
+                c.fill(CGRect(x: x0 + CGFloat(gx) * cell, y: y0 + CGFloat(gy) * cell, width: cell, height: cell))
+            }
         }
-        if stage >= 0.85 {
-            let fy = ground - 12 - h - 4
-            fill(c, C.pink, CGRect(x: x + 5, y: fy, width: 11, height: 4))
-            fill(c, C.pink, CGRect(x: x + 8, y: fy - 3, width: 5, height: 10))
-            fill(c, C.gold, CGRect(x: x + 9, y: fy + 1, width: 3, height: 3))
+    }
+
+    /// Today's plant, in a pot past the right end of his walk. `growth` 0...1: a sprout, then leaves,
+    /// a bud at 0.7 and the bloom at 1. Each species is drawn on a 3-unit pixel grid.
+    private static func drawPlant(_ c: CGContext, species: Int, growth g: Double, popT: Double, sparkle: Double) {
+        let cx: CGFloat = 207, ground = G.ground, soil = ground - 13, cell: CGFloat = 3
+        let stage = PlantTracker.stage(for: g)
+        let bud = stage >= 4, bloom = stage >= 5
+        // b(color, x, y, w, h): cells, x from the stem's column, y up from the soil
+        func b(_ col: CGColor, _ x: Int, _ y: Int, _ w: Int = 1, _ h: Int = 1) {
+            fill(c, col, CGRect(x: cx - cell / 2 + CGFloat(x) * cell, y: soil - CGFloat(y + h) * cell,
+                                width: CGFloat(w) * cell, height: CGFloat(h) * cell))
         }
-        fill(c, C.pot, CGRect(x: x - 2, y: ground - 13, width: 25, height: 4))     // rim
-        fill(c, C.pot, CGRect(x: x + 1, y: ground - 9, width: 19, height: 9))
+        func height(_ full: Int) -> Int {
+            let k = min(1, g / 0.7)
+            return max(2, Int((Double(full) * (0.3 + 0.7 * k)).rounded()))
+        }
+        var top = 2                                   // highest cell, for the sparkles
+
+        c.saveGState()
+        if popT < 0.45 {                              // a little pop when it grows a stage
+            let s = 1 + 0.18 * CGFloat(sin(.pi * popT / 0.45))
+            c.translateBy(x: cx, y: soil); c.scaleBy(x: s, y: s); c.translateBy(x: -cx, y: -soil)
+        }
+        if stage == 0 && species != 7 {               // everyone starts as the same sprout
+            b(C.leafDark, 0, 0); b(C.leaf, -1, 1); b(C.leaf, 1, 1)
+        } else {
+            switch species {
+            case 0: // sunflower
+                let h = height(12); top = h + 5
+                b(C.leafDark, 0, 0, 1, h)
+                for (i, y) in stride(from: 2, to: h - 1, by: 3).enumerated() {
+                    if i % 2 == 0 { b(C.leaf, -2, y, 2, 1); b(C.leaf, -2, y + 1) } else { b(C.leaf, 1, y, 2, 1); b(C.leaf, 2, y + 1) }
+                }
+                if bloom {
+                    b(C.gold, -1, h, 3, 1); b(C.gold, -2, h + 1, 5, 3); b(C.gold, -1, h + 4, 3, 1)
+                    b(C.gold, -3, h + 2); b(C.gold, 3, h + 2); b(C.gold, 0, h + 5)
+                    b(C.coffee, -1, h + 1, 3, 3); b(C.wood, 0, h + 2)
+                } else if bud { b(C.leafDark, -1, h, 3, 2); b(C.gold, 0, h + 2) ; top = h + 2 }
+            case 1: // tulip
+                let h = height(8); top = h + 3
+                b(C.leafDark, 0, 0, 1, h)
+                b(C.leaf, -1, 0, 1, 2); b(C.leaf, -2, 1, 1, 3); b(C.leaf, 1, 0, 1, 2)
+                if stage >= 2 { b(C.leaf, 2, 1, 1, 2) }
+                if bloom {
+                    b(C.tulip, -1, h, 3, 3); b(C.tulip, -1, h + 3); b(C.tulip, 1, h + 3)
+                    b(C.tulipDark, 0, h, 1, 2)
+                } else if bud { b(C.tulip, 0, h, 1, 2); b(C.leaf, -1, h); b(C.leaf, 1, h); top = h + 1 }
+            case 2: // cactus
+                let h = height(7); top = h + 1
+                b(C.cactus, -1, 0, 3, h - 1); b(C.cactus, 0, h - 1)
+                b(C.cactusDark, 0, 0, 1, h - 1)
+                if stage >= 2 { let y = max(1, h / 2 - 1); b(C.cactus, 2, y); b(C.cactus, 3, y, 1, 3) }
+                if stage >= 3 { let y = max(1, h / 2); b(C.cactus, -2, y); b(C.cactus, -3, y, 1, 2) }
+                for (sx, sy) in [(-1, 1), (1, 3), (-1, 4), (1, 6)] where sy < h - 1 { b(C.paper.copy(alpha: 0.7)!, sx, sy) }
+                if bloom {
+                    b(C.pink, -1, h, 3, 1); b(C.pink, 0, h + 1); b(C.gold, 0, h)
+                } else if bud { b(C.pink, 0, h) }
+            case 3: // fern
+                let h = height(7); top = h + 1
+                b(C.leafDark, 0, 0, 1, h)
+                for y in stride(from: 1, to: h, by: 2) { b(C.leaf, -1, y); b(C.leaf, 1, y + 1) }
+                let reach = min(5, 1 + stage)
+                for side in [-1, 1] {                             // arching side fronds
+                    for i in 1...reach {
+                        let y = min(i, 4) - (i > 4 ? 1 : 0)
+                        b(C.leafDark, side * (i + 1), y)
+                        b(C.leaf, side * (i + 1), y + 1)
+                    }
+                }
+                if bloom { b(C.leafBright, 0, h, 1, 1); b(C.leafBright, 1, h + 1); b(C.leafBright, -6, 4); b(C.leafBright, 6, 4) }
+                else if bud { b(C.leaf, 0, h); b(C.leaf, 1, h + 1) }
+            case 4: // rose
+                let h = height(10); top = h + 4
+                b(C.leafDark, 0, 0, 1, h)
+                for (i, y) in stride(from: 2, to: h - 1, by: 3).enumerated() {
+                    b(C.leaf, i % 2 == 0 ? -1 : 1, y); b(C.leaf, i % 2 == 0 ? -2 : 2, y + 1)
+                }
+                if bloom {
+                    b(C.tulip, -1, h, 3, 1); b(C.tulip, -2, h + 1, 5, 2); b(C.tulip, -1, h + 3, 3, 1)
+                    b(C.roseDark, 0, h + 1); b(C.roseDark, 1, h + 2); b(C.roseDark, -1, h + 2)
+                    b(C.leaf, -2, h); b(C.leaf, 2, h)
+                } else if bud { b(C.tulip, 0, h, 1, 2); b(C.leaf, -1, h); b(C.leaf, 1, h); top = h + 1 }
+            case 5: // lavender
+                let h = height(9); top = h
+                b(C.sage, -1, 0, 1, 2); b(C.sage, 1, 0, 1, 2); b(C.sage, -2, 1); b(C.sage, 2, 1)
+                for (x, dh) in [(-2, 2), (0, 0), (2, 1)] {
+                    let sh = max(2, h - dh)
+                    b(C.sage, x, 0, 1, sh)
+                    if bloom {
+                        for k in 0..<4 { b(k % 2 == 0 ? C.lav : C.lavDark, x, sh - 1 - k); b(C.lav, x + (k % 2 == 0 ? -1 : 1), sh - 1 - k) }
+                        b(C.lav, x, sh)
+                    } else if bud { b(C.lavDark, x, sh - 1); b(C.lavDark, x, sh - 3) }
+                }
+            case 6: // daisies
+                let h = height(6); top = h + 2
+                b(C.leaf, -1, 0); b(C.leaf, 1, 0); b(C.leaf, -2, 1); b(C.leaf, 2, 1)
+                for (x, dh) in [(-3, 2), (0, 0), (3, 1)] where stage >= 2 || x == 0 {
+                    let sh = max(1, h - dh)
+                    b(C.leafDark, x, 0, 1, sh)
+                    if bloom {
+                        b(C.paper, x - 1, sh + 1, 3, 1); b(C.paper, x, sh, 1, 3); b(C.gold, x, sh + 1)
+                    } else if bud { b(C.paper, x, sh) }
+                }
+            case 7: // mushrooms
+                let s = min(1, g / 0.7)
+                let hs = 1 + Int(3 * s)
+                b(C.paper, 0, 0, 1, hs)
+                if bloom {
+                    b(C.tulip, -3, hs, 7, 1); b(C.tulip, -2, hs + 1, 5, 1); b(C.tulip, -1, hs + 2, 3, 1)
+                    b(C.paper, -2, hs); b(C.paper, 1, hs + 1); b(C.paper, 2, hs)
+                    top = hs + 2
+                } else if stage >= 1 {
+                    b(C.tulip, -2, hs, 5, 1); b(C.tulip, -1, hs + 1, 3, 1); b(C.paper, 1, hs)
+                    top = hs + 1
+                } else { b(C.tulip, -1, hs, 3, 1); top = hs }
+                if stage >= 2 { b(C.paper, -4, 0); b(C.tulip, -5, 1, 3, 1); b(C.tulip, -4, 2) }
+                if stage >= 3 { b(C.paper, 4, 0); b(C.tulip, 3, 1, 3, 1); b(C.paper, 3, 1) }
+            default: // bonsai
+                let h = height(6); top = h + 2
+                let trunk = [0, 0, 1, 1, 0, -1, -1]
+                for y in 0..<h { b(C.wood, trunk[min(y, trunk.count - 1)], y) }
+                b(C.wood, -1, 0); b(C.wood, 1, 0)                     // roots
+                let tx = trunk[min(h - 1, trunk.count - 1)]
+                b(C.leafDark, tx - 2, h, 5, 2); b(C.leaf, tx - 1, h + 1, 3, 1)
+                if stage >= 2 { b(C.wood, 2, 3); b(C.leafDark, 2, 4, 3, 1); b(C.leaf, 3, 4) }
+                if stage >= 3 { b(C.wood, -1, 2); b(C.leafDark, -4, 2, 3, 1); b(C.leaf, -3, 2) }
+                if bloom {
+                    for (x, y) in [(tx - 2, h + 1), (tx + 1, h), (tx + 2, h + 1), (4, 4), (-4, 2), (tx, h + 1)] { b(C.pink, x, y) }
+                } else if bud { b(C.pink.copy(alpha: 0.6)!, tx + 1, h + 1); b(C.pink.copy(alpha: 0.6)!, 3, 4) }
+            }
+        }
+        c.restoreGState()
+
+        fill(c, C.pot, CGRect(x: 194, y: ground - 13, width: 25, height: 4))     // rim
+        fill(c, C.pot, CGRect(x: 197, y: ground - 9, width: 19, height: 9))
+        fill(c, C.potDark, CGRect(x: 197, y: ground - 9, width: 19, height: 2))  // under the rim
+
+        let topY = soil - CGFloat(top + 1) * cell
+        if popT < 0.6 {                                                           // pop sparkles
+            let u = CGFloat(popT / 0.6)
+            c.setFillColor(C.gold.copy(alpha: 1 - u)!)
+            for (dx, dy) in [(-1.0, -1.0), (1.0, -1.0), (-1.3, 0.3), (1.3, 0.3)] {
+                let px = cx + CGFloat(dx) * (8 + 10 * u), py = topY + 6 + CGFloat(dy) * (6 + 8 * u)
+                c.fill(CGRect(x: (px / 3).rounded() * 3, y: (py / 3).rounded() * 3, width: 3, height: 3))
+            }
+        }
         if sparkle > 2.6 && sparkle < 3.4 {                                       // freshly watered
             let a = CGFloat(sin(.pi * seg(sparkle, 2.6, 3.4)))
             c.setFillColor(C.paper.copy(alpha: a)!)
-            for (dx, dy) in [(-4.0, -6.0), (20.0, -14.0), (6.0, -22.0)] {
-                c.fill(CGRect(x: x + CGFloat(dx), y: ground - 12 - h + CGFloat(dy), width: 3, height: 3))
+            for (dx, dy) in [(-15.0, 6.0), (11.0, -2.0), (-3.0, -8.0)] {
+                c.fill(CGRect(x: cx + CGFloat(dx), y: topY + CGFloat(dy), width: 3, height: 3))
             }
         }
     }
 
     // Right-hand props (right-arm space: the hand square is x 85...107, y 22...44).
 
+    /// Mug in front of his face (body space). He has no mouth, so it rises to just under his eyes.
     private static func drawMug(_ c: CGContext, _ x: Double) {
-        fill(c, C.paper, CGRect(x: 100, y: 12, width: 13, height: 15))
-        fill(c, C.paper, CGRect(x: 113, y: 16, width: 4, height: 8))
-        fill(c, C.coffee, CGRect(x: 101, y: 12, width: 11, height: 3))
-        for i in 0..<3 {                                                 // steam
+        let hold = CGFloat(env(x, 0.4, 3.3, 3.8))
+        let sip = CGFloat(x > 1.0 && x < 2.3 ? sin(.pi * seg(x, 1.0, 2.3)) : 0)
+        guard hold > 0.02 else { return }
+        c.saveGState()
+        c.setAlpha(min(1, hold * 1.6))
+        let y = 40 - 14 * sip                                   // held low, lifted under his eyes
+        c.translateBy(x: 53, y: y); c.rotate(by: rad(-8 * sip)); c.translateBy(x: -53, y: -y)
+        fill(c, C.paper, CGRect(x: 45, y: y - 8, width: 16, height: 17))         // mug
+        fill(c, C.paper, CGRect(x: 61, y: y - 4, width: 4, height: 9))           // handle
+        fill(c, C.coffee, CGRect(x: 46, y: y - 8, width: 14, height: 3))         // coffee
+        fill(c, C.steel, CGRect(x: 45, y: y + 3, width: 16, height: 2))          // a stripe
+        c.restoreGState()
+        for i in 0..<3 {                                        // steam
             let u = fmod(x * 0.8 + Double(i) / 3, 1)
-            c.setFillColor(C.paper.copy(alpha: CGFloat(0.7 * sin(.pi * u)))!)
-            c.fill(CGRect(x: 103 + CGFloat(i) * 3 + CGFloat(2 * sin(u * 9)), y: 8 - CGFloat(18 * u), width: 2, height: 4))
+            c.setFillColor(C.paper.copy(alpha: 0.6 * CGFloat(sin(.pi * u)) * hold)!)
+            c.fill(CGRect(x: 48 + CGFloat(i) * 4 + CGFloat(2 * sin(u * 9)), y: y - 12 - CGFloat(16 * u), width: 2, height: 4))
+        }
+    }
+
+    /// Bubble wand in the right hand (arm space).
+    private static func drawWand(_ c: CGContext) {
+        fill(c, C.gold, CGRect(x: 103, y: 4, width: 3, height: 24))
+        pixelDisc(c, C.gold, cx: 104.5, cy: -2.5, r: 8, cell: 2.5, ring: 2.6)
+    }
+
+    /// Soap bubbles from two blows: drift up and to the right, wobble, then pop.
+    private static func drawBubbles(_ c: CGContext, _ x: Double) {
+        let starts: [Double] = [0.75, 0.95, 1.15, 2.25, 2.45, 2.7]
+        for (i, t0) in starts.enumerated() {
+            let u = (x - t0) / 1.5
+            guard u >= 0, u <= 1.08 else { continue }
+            var r = LCG(i * 17 + 3)
+            let bx = 114 + CGFloat(38 * u) + CGFloat(4 * sin(u * 9 + Double(i))) + CGFloat(r.next() * 6)
+            let by = 6 - CGFloat(16 * u) + CGFloat(r.next() * 8)
+            if u > 1 {                                          // pop
+                c.setFillColor(C.paper.copy(alpha: 0.8)!)
+                for (dx, dy) in [(-4.0, 0.0), (4.0, 0.0), (0.0, -4.0), (0.0, 4.0)] {
+                    c.fill(CGRect(x: bx + CGFloat(dx) - 1, y: by + CGFloat(dy) - 1, width: 2, height: 2))
+                }
+                continue
+            }
+            let rad = CGFloat(4.5 + 3 * u + r.next() * 2)
+            pixelDisc(c, C.bug.copy(alpha: 0.8)!, cx: bx, cy: by, r: rad, cell: 2, ring: 2.1)
+            fill(c, C.paper.copy(alpha: 0.8)!, CGRect(x: ((bx - rad * 0.5) / 2).rounded() * 2, y: ((by - rad * 0.5) / 2).rounded() * 2, width: 2, height: 2))   // shine
         }
     }
 
@@ -1489,22 +1720,24 @@ enum Renderer {
 
     // Body props (body space: the body is x 11...96, y 0...60; eyes around y 12...23).
 
-    private static func drawBook(_ c: CGContext, _ x: Double) {
-        let k = CGFloat(env(x, 0.4, 3.9, 4.4))
+    /// The book from our side: the back of its covers and the spine, with a thin strip of page
+    /// edges along the top. (He's the one reading the pages.)
+    private static func drawBook(_ c: CGContext, _ x: Double, loop: Bool = false) {
+        let k = loop ? 1 : CGFloat(env(x, 0.4, 3.9, 4.4))
+        guard k > 0.02 else { return }
         c.saveGState(); c.setAlpha(k)
-        fill(c, C.brick, CGRect(x: 26, y: 30, width: 56, height: 20))       // cover
-        fill(c, C.paper, CGRect(x: 29, y: 28, width: 24, height: 19))
-        fill(c, C.paper, CGRect(x: 55, y: 28, width: 24, height: 19))
-        fill(c, C.steelDark, CGRect(x: 53, y: 28, width: 2, height: 20))    // spine
-        c.setFillColor(C.steel)
-        for i in 0..<4 {
-            c.fill(CGRect(x: 32, y: 32 + CGFloat(i) * 4, width: 18, height: 1.5))
-            c.fill(CGRect(x: 58, y: 32 + CGFloat(i) * 4, width: 18, height: 1.5))
-        }
-        if x > 2.0 && x < 2.45 {                                              // turning a page
-            let u = seg(x, 2.0, 2.45)
-            let w = CGFloat(24 * abs(cos(.pi * u)))
-            fill(c, C.paper, u < 0.5 ? CGRect(x: 55, y: 27, width: w, height: 19) : CGRect(x: 53 - w, y: 27, width: w, height: 19))
+        fill(c, C.paper, CGRect(x: 29, y: 28, width: 49, height: 3))             // page edges peeking over the top
+        fill(c, C.capDark, CGRect(x: 27, y: 30, width: 26, height: 20))          // left cover
+        fill(c, C.capDark, CGRect(x: 54, y: 30, width: 26, height: 20))          // right cover
+        fill(c, C.cap, CGRect(x: 29, y: 32, width: 22, height: 2))               // a little cover trim
+        fill(c, C.cap, CGRect(x: 56, y: 32, width: 22, height: 2))
+        fill(c, C.ink, CGRect(x: 52, y: 29, width: 3, height: 22))               // spine
+        fill(c, C.gold, CGRect(x: 60, y: 40, width: 12, height: 3))              // title band
+        let u = fmod(x, 3.2)                                                    // now and then a page flicks over the top
+        if (loop && u > 2.6) || (!loop && x > 2.0 && x < 2.45) {
+            let v = loop ? seg(u, 2.6, 3.05) : seg(x, 2.0, 2.45)
+            let px = 74 - CGFloat(40 * v)
+            fill(c, C.paper, CGRect(x: px, y: 25 - CGFloat(4 * sin(.pi * v)), width: 8, height: 3))
         }
         c.restoreGState()
     }
@@ -1528,9 +1761,8 @@ enum Renderer {
         if x < 2.7 {
             guard x > 0.4 else { return }
             let r = CGFloat(2 + 13 * power2Out(seg(x, 0.4, 2.6)) + 0.8 * sin(x * 14))
-            c.setFillColor(C.pink)
-            c.fillEllipse(in: CGRect(x: 53.5 - r, y: 40 - r, width: 2 * r, height: 2 * r))
-            fill(c, C.paper, CGRect(x: 53.5 - r * 0.5, y: 40 - r * 0.6, width: 3, height: 3))
+            pixelDisc(c, C.pink, cx: 54, cy: 39, r: r, cell: 3)
+            fill(c, C.paper, CGRect(x: ((53.5 - r * 0.5) / 3).rounded() * 3, y: ((40 - r * 0.6) / 3).rounded() * 3, width: 3, height: 3))
         } else if x < 3.9 {                                                  // pop: gum on his face
             c.setFillColor(C.pink.copy(alpha: CGFloat(1 - seg(x, 3.2, 3.9)))!)
             for r in [CGRect(x: 22, y: 22, width: 22, height: 9), CGRect(x: 58, y: 20, width: 24, height: 10),
@@ -1594,13 +1826,15 @@ enum Renderer {
         let bx = start + dir * (walkDistance - 14) * CGFloat(tx)       // stops just short of the plant
         let by = G.ground - 13 - CGFloat(16 * abs(sin(tx * .pi * 2)) * (1 - tx))
         let a = CGFloat(1 - seg(w, D - 0.5, D))
-        c.setFillColor(C.paper.copy(alpha: a)!)
-        c.fill(CGRect(x: bx, y: by + 2, width: 13, height: 9))
-        c.fill(CGRect(x: bx + 2, y: by, width: 9, height: 13))
-        c.setFillColor(C.ink.copy(alpha: a)!)
-        c.fill(CGRect(x: bx + 5, y: by + 4, width: 4, height: 4))
-        c.fill(CGRect(x: bx + 1, y: by + 9, width: 3, height: 2))
-        c.fill(CGRect(x: bx + 10, y: by + 3, width: 2, height: 3))
+        let sprite = [".###.", "##o##", "#ooo#", "##o##", ".###."]               // a pixel soccer ball
+        let cell: CGFloat = 2.6
+        let sx = (bx / cell).rounded() * cell, sy = (by / cell).rounded() * cell
+        for (row, line) in sprite.enumerated() {
+            for (col, ch) in line.enumerated() where ch != "." {
+                c.setFillColor((ch == "o" ? C.ink : C.paper).copy(alpha: a)!)
+                c.fill(CGRect(x: sx + CGFloat(col) * cell, y: sy + CGFloat(row) * cell, width: cell, height: cell))
+            }
+        }
     }
 
     // MARK: Props (drawn in right-arm space; hand is around x 98...116, y 26...42)
