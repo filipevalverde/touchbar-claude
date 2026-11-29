@@ -18,6 +18,7 @@ final class PlantTracker {
     private var state: State
     private var lastTick = CACurrentMediaTime()
     private var lastSave: Double = 0
+    private var lastDayCheck: Double = 0
     private(set) var stage = 0
     private(set) var stageChangedAt: Double = -100
 
@@ -51,8 +52,11 @@ final class PlantTracker {
         let now = CACurrentMediaTime()
         let dt = min(5, now - lastTick)           // a long gap (sleep, quit) never counts
         lastTick = now
-        let today = Self.dayKey()
-        if today != state.day { roll(to: today) }
+        if now - lastDayCheck > 60 {                // the date only needs checking once a minute
+            lastDayCheck = now
+            let today = Self.dayKey()
+            if today != state.day { roll(to: today) }
+        }
         if active { state.active += dt }
         let s = Self.stage(for: growth)
         if s != stage { stage = s; stageChangedAt = now }
@@ -83,11 +87,15 @@ final class PlantTracker {
 
     // MARK: Which plant today
 
-    private static func dayKey(_ date: Date = Date()) -> String {
+    private static let dayFormat: DateFormatter = {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = "yyyy-MM-dd"
-        return f.string(from: date.addingTimeInterval(-4 * 3600))      // the day rolls over at 4am
+        return f
+    }()
+    private static func dayKey(_ date: Date = Date()) -> String {
+        dayFormat.timeZone = .current
+        return dayFormat.string(from: date.addingTimeInterval(-4 * 3600))      // the day rolls over at 4am
     }
 
     private static func dayNumber(_ key: String) -> Int {

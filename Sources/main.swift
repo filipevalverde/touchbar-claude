@@ -515,8 +515,45 @@ final class MascotView: NSView {
         onLongPress?()
     }
 
-    override func draw(_ dirtyRect: NSRect) {
-        guard let c = NSGraphicsContext.current?.cgContext else { return }
+    // Each frame is drawn into an off-screen bitmap and only handed to the Touch Bar when a pixel
+    // changed. Most frames of the pixel-art idle are identical, and pushing a frame through
+    // AppKit/Core Animation to the Touch Bar costs far more than drawing it.
+    override var wantsUpdateLayer: Bool { true }
+    override func updateLayer() { renderFrame(force: true) }
+    private var ctx: CGContext?
+    private var lastPixels: [UInt8] = []
+
+    func renderFrame(force: Bool = false) {
+        guard let layer, bounds.width > 0 else { return }
+        let scale = window?.backingScaleFactor ?? 2
+        let w = Int(bounds.width * scale), h = Int(bounds.height * scale)
+        if ctx == nil || ctx!.width != w || ctx!.height != h {
+            ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                            // the Touch Bar's own color space, so Core Animation doesn't convert every frame
+                            space: window?.colorSpace?.cgColorSpace ?? CGColorSpaceCreateDeviceRGB(),
+                            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+            lastPixels = []
+        }
+        guard let c = ctx, let data = c.data else { return }
+        c.saveGState()
+        c.clear(CGRect(x: 0, y: 0, width: w, height: h))
+        c.translateBy(x: 0, y: CGFloat(h)); c.scaleBy(x: scale, y: -scale)      // flipped, in points
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: c, flipped: true)
+        drawContent(c)
+        NSGraphicsContext.restoreGraphicsState()
+        c.restoreGState()
+        let n = w * h * 4
+        let same = !force && lastPixels.count == n && memcmp(lastPixels, data, n) == 0
+        guard !same else { return }
+        lastPixels = Array(UnsafeBufferPointer(start: data.assumingMemoryBound(to: UInt8.self), count: n))
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        layer.contentsScale = scale
+        layer.contents = c.makeImage()
+        CATransaction.commit()
+    }
+
+    private func drawContent(_ c: CGContext) {
         let scene = model.scene()
         guard !compact, showingDetails else { Renderer.draw(c, bounds: bounds, scene: scene, compact: compact); return }
         Renderer.pillRects = []                                   // no pills while the details view is up
@@ -567,7 +604,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
 
     private func checkScreenshot() {
         let now = CACurrentMediaTime()
-        guard now - lastScreenshotCheck > 0.4 else { return }
+        guard now - lastScreenshotCheck > 1 else { return }     // listing windows isn't free
         lastScreenshotCheck = now
         let on = Self.screenshotOnScreen()
         if on, !steppedAside {
@@ -648,11 +685,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         model.tick()
         showBar()
 
-        setFrameRate(30)
+        setFrameRate(20)
     }
 
-    /// 30 fps while the Touch Bar is lit; 4 checks a second (and no drawing) once it has gone dark.
+    /// 20 fps while the Touch Bar is lit (the pixel art steps anyway, and frames that come out
+    /// identical are never sent); 2 checks a second, with no drawing, once it has gone dark.
     private var fps: Double = 0
+    private var frameN = 0
     private func setFrameRate(_ f: Double) {
         guard f != fps else { return }
         fps = f
@@ -665,12 +704,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         model.tick()
         checkScreenshot()
         if model.touchBarIsOff {                       // nothing on the bar to see: don't draw
-            setFrameRate(4)
+            setFrameRate(2)
             return
         }
-        setFrameRate(30)
-        fullView.needsDisplay = true
-        trayView.needsDisplay = true
+        setFrameRate(20)
+        fullView.renderFrame()
+        frameN += 1
+        if frameN % 2 == 0 { trayView.renderFrame() }  // the minimized button is tiny: 10 fps is plenty
     }
 
     @objc func showBar() { PrivateTouchBar.present(bar, trayId: trayId) }

@@ -2105,16 +2105,50 @@ enum Renderer {
         let title = textCache!.t, sub = textCache!.s
         let th = textCache!.th
         let y = bounds.midY - th / 2
-        title.draw(at: NSPoint(x: x, y: y))
         // While working, the subtitle sits after a fixed column (wide enough for the longest
         // spinner verb plus "..."), so it doesn't jump as the words and dots change.
         // No title: the grey text starts right where the title would have.
         let titleCol: CGFloat = sc.title.isEmpty ? -10 : (sc.mood == .working ? workingTitleWidth : textCache!.tw)
         let subX = x + titleCol + 10
-        if !sc.options.isEmpty { drawPills(sc.options, x: subX, maxX: maxX, bounds: bounds); return }
         let sh = textCache!.sh
-        sub.draw(with: NSRect(x: subX, y: y + (th - sh) / 2 + 0.5, width: max(0, maxX - subX), height: sh),
-                 options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+        // Typesetting every frame is the priciest thing we draw, so the text is kept as a picture
+        // and redrawn only when it (or where it goes) changes.
+        // whole points, so the 2x picture lands exactly on pixels and is copied, not resampled
+        let area = CGRect(x: x.rounded(.down), y: 0, width: max(0, maxX - x).rounded(.up), height: bounds.height.rounded(.up))
+        let key = "\(sc.title)|\(sc.subtitle)|\(area)|\(subX)|\(sc.options.count)"
+        if textImage?.key != key {
+            textImage = (key, picture(area.size) {
+                title.draw(at: NSPoint(x: x - area.minX, y: y - area.minY))
+                if sc.options.isEmpty {
+                    sub.draw(with: NSRect(x: subX - area.minX, y: y + (th - sh) / 2 + 0.5, width: max(0, maxX - subX), height: sh),
+                             options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+                }
+            })
+        }
+        if let img = textImage?.img, let c = NSGraphicsContext.current?.cgContext {
+            c.saveGState()
+            c.translateBy(x: area.minX, y: area.maxY); c.scaleBy(x: 1, y: -1)
+            c.interpolationQuality = .none
+            c.draw(img, in: CGRect(x: 0, y: 0, width: CGFloat(img.width) / 2, height: CGFloat(img.height) / 2))
+            c.restoreGState()
+        }
+        if !sc.options.isEmpty { drawPills(sc.options, x: subX, maxX: maxX, bounds: bounds) }
+    }
+    private static var textImage: (key: String, img: CGImage?)?
+
+    /// Draws into a 2x bitmap (flipped, in points) and returns it as an image.
+    private static func picture(_ size: CGSize, _ draw: () -> Void) -> CGImage? {
+        let s: CGFloat = 2, w = Int(ceil(size.width * s)), h = Int(ceil(size.height * s))
+        guard w > 0, h > 0, let c = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                             space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                             bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+        else { return nil }
+        c.translateBy(x: 0, y: CGFloat(h)); c.scaleBy(x: s, y: -s)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: c, flipped: true)
+        draw()
+        NSGraphicsContext.restoreGraphicsState()
+        return c.makeImage()
     }
 
     /// Choice-card answers styled like the app's buttons: the first one light, the rest dark.
