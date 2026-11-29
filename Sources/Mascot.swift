@@ -1558,7 +1558,7 @@ enum Renderer {
         let now = CACurrentMediaTime()
         if now - plantDrawnAt > 0.3 && animatePlantIn { plantShownAt = now }
         plantDrawnAt = now
-        let appear = seg(now - plantShownAt, 0, 0.45)
+        let appear = seg(now - plantShownAt, 0, 0.25)      // quick: a pop, not a grow
         let bud = stage >= 4, bloom = stage >= 5
         // b(color, x, y, w, h): cells, x from the stem's column, y up from the soil
         func b(_ col: CGColor, _ x: Int, _ y: Int, _ w: Int = 1, _ h: Int = 1) {
