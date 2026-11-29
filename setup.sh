@@ -8,6 +8,8 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/murdrd00/touchbar-claude/main/setup.sh | bash -s -- --uninstall
 #
+# See what it looks like without changing anything:  ... | bash -s -- --demo
+#
 # For testing: TBC_SOURCE=/path/to/repo uses a local copy instead of downloading,
 # and TBC_NO_LAUNCH=1 skips launching the app (and the permission steps).
 
@@ -21,6 +23,8 @@ APP="$SRC/build/Touchbar Claude.app"
 STATUS="$HOME/.claude/claudebar/setup-status.json"
 TOTAL=6
 
+DEMO=""; [ "${1:-}" = "--demo" ] && DEMO=1
+
 # ---------- looks ----------
 if [ -t 1 ]; then B=$'\e[1m'; D=$'\e[2m'; G=$'\e[32m'; Y=$'\e[33m'; R=$'\e[31m'; C=$'\e[36m'; N=$'\e[0m'
 else B=; D=; G=; Y=; R=; C=; N=; fi
@@ -30,8 +34,9 @@ info()  { printf '   %s%s%s\n' "$D" "$1" "$N"; }
 warn()  { printf '   %s!%s %s\n' "$Y" "$N" "$1"; }
 fail()  { printf '\n   %s✗ %s%s\n\n' "$R" "$1" "$N"; exit 1; }
 # Piped into bash, stdin is this script, so ask the keyboard directly.
-ask()   { printf '\n   %s→%s %s ' "$Y" "$N" "$1"; read -r REPLY </dev/tty || REPLY=""; }
+ask()   { printf '\n   %s→%s %s ' "$Y" "$N" "$1"; { read -r REPLY </dev/tty; } 2>/dev/null || { REPLY=""; echo; }; }
 pause() { ask "${1:-Press Return to continue.}"; }
+fake()  { sleep "${1:-0.8}"; }                      # demo: stand-in for real work
 
 wait_for() {  # wait_for <seconds> <command...>: poll once a second until the command succeeds
   local secs=$1; shift
@@ -52,8 +57,7 @@ if [ "${1:-}" = "--uninstall" ]; then
 fi
 
 printf '\n%s  Touchbar Claude setup%s\n' "$B" "$N"
-info "A little Claude on your Touch Bar that shows what Claude Code is doing."
-info "This takes about a minute. Nothing changes until each step says so."
+[ -n "$DEMO" ] && printf '  %sDemo: nothing will change.%s\n' "$Y" "$N"
 
 # ---------- 1. checks ----------
 step 1 "Checking your Mac"
@@ -65,7 +69,7 @@ else
   warn "Apple's Command Line Tools are needed to build the app."
   info "A macOS window will open to install them (free, a few minutes)."
   pause "Press Return to open the installer."
-  xcode-select --install 2>/dev/null || true
+  [ -n "$DEMO" ] || xcode-select --install 2>/dev/null || true
   pause "When the Command Line Tools finish installing, press Return."
   xcrun --find swiftc >/dev/null 2>&1 || fail "Still no Swift compiler. Re-run this setup once the install finishes."
   ok "Swift compiler found"
@@ -74,7 +78,10 @@ if [ -d "$HOME/.claude" ] || command -v claude >/dev/null 2>&1; then ok "Claude 
 else fail "Claude Code isn't set up yet. Install Claude Code (or the Claude desktop app) first, then re-run this."; fi
 
 # ---------- 2. download ----------
-step 2 "Getting the latest version"
+step 2 "Downloading"
+if [ -n "$DEMO" ]; then
+  fake 1.2; ok "Downloaded"
+else
 mkdir -p "$DEST"
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
@@ -84,33 +91,33 @@ if [ -n "${TBC_SOURCE:-}" ]; then
 else
   URL="https://github.com/$REPO/archive/refs/heads/$BRANCH.tar.gz"
   mkdir -p "$TMP/x"
-  if curl -fsSL "$URL" | tar xz -C "$TMP/x" 2>/dev/null; then :
+  if curl -fsSL "$URL" 2>/dev/null | tar xz -C "$TMP/x" 2>/dev/null; then :
   elif command -v gh >/dev/null && gh api "repos/$REPO/tarball/$BRANCH" 2>/dev/null | tar xz -C "$TMP/x"; then :
   else fail "Couldn't download $REPO. Check your internet connection and try again."; fi
   mv "$TMP/x"/*/ "$TMP/src"
-  ok "Downloaded $REPO"
+  ok "Downloaded"
 fi
 rm -rf "$SRC"; mv "$TMP/src" "$SRC"
-info "Installed to: $DEST"
+fi
 
 # ---------- 3. build ----------
-step 3 "Building the app"
-info "Compiling locally, so you're running exactly the code you just downloaded."
-if (cd "$SRC" && ./build.sh >"$TMP/build.log" 2>&1); then
-  ok "Built Touchbar Claude.app"
-  grep -q "Apple Development" "$TMP/build.log" && ok "Signed with your Apple Development identity (permissions survive updates)" \
-    || info "Signed locally. After a future update, macOS may ask for the permissions below again."
+step 3 "Building"
+if [ -n "$DEMO" ]; then
+  fake 2; ok "Built"
+elif (cd "$SRC" && ./build.sh >"$TMP/build.log" 2>&1); then
+  ok "Built"
 else
   tail -15 "$TMP/build.log"; fail "Build failed (log above)."
 fi
 
 # ---------- 4. hooks ----------
 step 4 "Connecting to Claude Code"
-info "Adds small hooks to ~/.claude/settings.json so Claude can tell the Touch Bar what it's doing."
-info "Your current settings are backed up to ~/.claude/settings.json.claudebar-backup first."
-(cd "$SRC" && ./install.sh --hooks-only >"$TMP/hooks.log" 2>&1) || { cat "$TMP/hooks.log"; fail "Couldn't install the hooks."; }
-ok "Hooks installed (the app starts with your Claude sessions, not at login)"
-grep -q "already have a statusLine" "$TMP/hooks.log" && info "You already had a status line, so it was left alone."
+if [ -n "$DEMO" ]; then fake 0.8
+else
+  (cd "$SRC" && ./install.sh --hooks-only >"$TMP/hooks.log" 2>&1) || { cat "$TMP/hooks.log"; fail "Couldn't install the hooks."; }
+fi
+ok "Hooks added (your settings are backed up)"
+[ -z "$DEMO" ] && grep -q "already have a statusLine" "$TMP/hooks.log" && info "You already had a status line, so it was left alone."
 
 if [ -n "${TBC_NO_LAUNCH:-}" ]; then
   step 5 "Plan limits"; info "Skipped (TBC_NO_LAUNCH)"
@@ -119,49 +126,47 @@ if [ -n "${TBC_NO_LAUNCH:-}" ]; then
 fi
 
 # ---------- 5. limits (Keychain) ----------
-step 5 "Plan limits on the Touch Bar  ${D}(optional)${N}"
-info "To show your 5-hour and weekly limits, the app reads the login Claude Code saved in your Keychain."
-info "It only ever sends it to Anthropic, and only saves percentages and reset times."
-printf '\n   %sNext, macOS will ask:%s "Touchbar Claude wants to use … \"Claude Code-credentials\"".\n' "$B" "$N"
-info "Type your Mac password and click Always Allow (it may ask twice). Click Deny to skip limits."
-pause "Press Return to start the app."
-pkill -x TouchbarClaude 2>/dev/null || true; rm -f "$STATUS"; sleep 0.5
-open -g "$APP"
-wait_for 10 test -f "$STATUS" || fail "The app didn't start. Try opening \"$APP\" manually."
-ok "App started — look at your Touch Bar"
-info "Waiting for the Keychain prompt…"
-if wait_for 120 status_is limits '"ok"'; then ok "Plan limits working"
+step 5 "Plan limits  ${D}(optional)${N}"
+info "macOS may ask to use \"Claude Code-credentials\": enter your password, then Always Allow."
+pause "Press Return to start."
+if [ -n "$DEMO" ]; then
+  fake 2.5
+  limits_ok=1
+else
+  pkill -x TouchbarClaude 2>/dev/null || true; rm -f "$STATUS"; sleep 0.5
+  open -g "$APP"
+  wait_for 10 test -f "$STATUS" || fail "The app didn't start. Try opening \"$APP\" manually."
+  wait_for 120 status_is limits '"ok"' && limits_ok=1 || limits_ok=""
+fi
+if [ -n "$limits_ok" ]; then ok "Limits on"
 else
   why=$(status_get limits)
   case "$why" in
     *"no Claude Code login"*|*"login expired"*)
-      warn "No current Claude Code login to read."
-      info "Run 'claude' in Terminal, type /login, then re-run this setup to turn limits on." ;;
-    *) warn "Limits aren't working yet (${why:-no answer}). Everything else still works; you can re-run setup later." ;;
+      warn "No Claude Code login found. Run claude, type /login, then run setup again." ;;
+    *) warn "Limits not on (${why:-no answer}). Everything else works; run setup again to retry." ;;
   esac
 fi
 
 # ---------- 6. accessibility ----------
-step 6 "Tap to answer from the Touch Bar  ${D}(optional)${N}"
-info "Lets you answer Claude's choice cards by tapping the buttons shown on the Touch Bar."
-info "macOS calls this Accessibility. The app only uses it to press the matching button in Claude's window."
-if status_is accessibility true; then ok "Already allowed"
+step 6 "Tap to answer  ${D}(optional)${N}"
+if [ -z "$DEMO" ] && status_is accessibility true; then ok "Already allowed"
 else
-  printf '\n   %sNext, macOS will ask:%s "Touchbar Claude would like to control this Mac…".\n' "$B" "$N"
-  info "Click Open System Settings, then switch on Touchbar Claude."
-  info "If Touchbar Claude is already listed but it keeps asking, select it, click –, and come back here."
-  ask "Press Return to continue, or type s to skip."
+  info "macOS will ask for Accessibility: Open System Settings, switch on Touchbar Claude."
+  ask "Press Return (or s to skip)."
   if [ "$REPLY" != "s" ]; then
-    pkill -x TouchbarClaude 2>/dev/null || true; sleep 0.5
-    open -g "$APP" --args --request-accessibility
-    info "Waiting for you to switch it on…"
-    if wait_for 180 status_is accessibility true; then ok "Tap to answer is on"
-    else warn "Not switched on yet. You can turn it on later in System Settings → Privacy & Security → Accessibility."; fi
-  else info "Skipped. Pills on the Touch Bar will just bring Claude forward."; fi
+    if [ -n "$DEMO" ]; then fake 2.5; ax_ok=1
+    else
+      pkill -x TouchbarClaude 2>/dev/null || true; sleep 0.5
+      open -g "$APP" --args --request-accessibility
+      wait_for 180 status_is accessibility true && ax_ok=1 || ax_ok=""
+    fi
+    if [ -n "$ax_ok" ]; then ok "Tap to answer on"
+    else warn "Not on yet. If it keeps asking: in that list select Touchbar Claude, click –, run setup again."; fi
+  else info "Skipped"; fi
 fi
 
-printf '\n%s✓ All set — safe to close this window.%s\n' "$G" "$N"
-info "Start a new Claude Code session and watch your Touch Bar."
-info "Tap him: jump to Claude, or details if Claude is already in front. Hold: details."
-info "To update, run the same command again. To remove: add  -s -- --uninstall  after bash."
+printf '\n%s✓ Done — safe to close this window.%s\n' "$G" "$N"
+[ -n "$DEMO" ] && printf '  %s(Demo: nothing was changed.)%s\n' "$Y" "$N"
+info "Start a Claude Code session and watch your Touch Bar."
 printf '\n'
