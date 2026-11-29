@@ -1296,7 +1296,7 @@ enum Renderer {
         case .read: drawMascot(c, p, bodyProp: { c in popIn(c, a, at: front) { c in drawBookLoop(c, t) } })
         case .search: drawMascot(c, p, prop: { c in popIn(c, a, at: hand) { c in drawGlass(c) } })
         case .bash:
-            if !compact { dropIn(c, a) { c in drawMonitor(c, t) } }
+            if !compact { riseIn(c, a) { c in drawMonitor(c, t) } }        // it stands on the floor
             drawMascot(c, p, bodyProp: { c in popIn(c, a, at: CGPoint(x: 53, y: 55)) { c in drawKeyboard(c, t) } })
         case .web: drawMascot(c, p, bodyProp: { c in popIn(c, a, at: CGPoint(x: 53, y: 18)) { c in drawBinoculars(c, p, t) } })
         case .plan: drawMascot(c, p, prop: { c in popIn(c, a, at: hand) { c in drawPencil(c) } },
@@ -1318,7 +1318,7 @@ enum Renderer {
         c.restoreGState()
     }
 
-    /// Lowers in from above the bar, like the lamp: the monitor, the little helper.
+    /// Lowers in from above the bar, like the lamp: the little helper.
     private static func dropIn(_ c: CGContext, _ a: Double, _ draw: (CGContext) -> Void) {
         guard a > 0.01 else { return }
         if a >= 1 { draw(c); return }
@@ -1328,7 +1328,7 @@ enum Renderer {
         c.restoreGState()
     }
 
-    /// Comes up out of the floor: the wall.
+    /// Comes up out of the floor: things that stand on it (the wall, the monitor).
     private static func riseIn(_ c: CGContext, _ a: Double, _ draw: (CGContext) -> Void) {
         guard a > 0.01 else { return }
         if a >= 1 { draw(c); return }
@@ -1545,11 +1545,20 @@ enum Renderer {
         }
     }
 
+    private static var plantDrawnAt: Double = -100, plantShownAt: Double = -100
+    /// Off for still renders (README pictures), where every frame is a "first" frame.
+    static var animatePlantIn = true
+
     /// Today's plant, in a pot past the right end of his walk. `growth` 0...1: a sprout, then leaves,
     /// a bud at 0.7 and the bloom at 1. Each species is drawn on a 3-unit pixel grid.
     private static func drawPlant(_ c: CGContext, species: Int, growth g: Double, popT: Double, sparkle: Double) {
         let cx: CGFloat = 207, ground = G.ground, soil = ground - 13, cell: CGFloat = 3
         let stage = PlantTracker.stage(for: g)
+        // Back on screen after Done/working: the plant pops up out of its pot instead of blinking in.
+        let now = CACurrentMediaTime()
+        if now - plantDrawnAt > 0.3 && animatePlantIn { plantShownAt = now }
+        plantDrawnAt = now
+        let appear = seg(now - plantShownAt, 0, 0.45)
         let bud = stage >= 4, bloom = stage >= 5
         // b(color, x, y, w, h): cells, x from the stem's column, y up from the soil
         func b(_ col: CGColor, _ x: Int, _ y: Int, _ w: Int = 1, _ h: Int = 1) {
@@ -1563,6 +1572,10 @@ enum Renderer {
         var top = 2                                   // highest cell, for the sparkles
 
         c.saveGState()
+        if appear < 1 {                               // grows with the pot, from the floor
+            let s = CGFloat(max(0, backOut(appear)))
+            c.translateBy(x: cx, y: ground); c.scaleBy(x: s, y: s); c.translateBy(x: -cx, y: -ground)
+        }
         if popT < 0.45 {                              // a little pop when it grows a stage
             let s = 1 + 0.18 * CGFloat(sin(.pi * popT / 0.45))
             c.translateBy(x: cx, y: soil); c.scaleBy(x: s, y: s); c.translateBy(x: -cx, y: -soil)
@@ -1677,9 +1690,11 @@ enum Renderer {
         }
         c.restoreGState()
 
-        fill(c, C.pot, CGRect(x: 194, y: ground - 13, width: 25, height: 4))     // rim
-        fill(c, C.pot, CGRect(x: 197, y: ground - 9, width: 19, height: 9))
-        fill(c, C.potDark, CGRect(x: 197, y: ground - 9, width: 19, height: 2))  // under the rim
+        popIn(c, appear, at: CGPoint(x: cx, y: ground)) { c in
+            fill(c, C.pot, CGRect(x: 194, y: ground - 13, width: 25, height: 4))     // rim
+            fill(c, C.pot, CGRect(x: 197, y: ground - 9, width: 19, height: 9))
+            fill(c, C.potDark, CGRect(x: 197, y: ground - 9, width: 19, height: 2))  // under the rim
+        }
 
         let topY = soil - CGFloat(top + 1) * cell
         if popT < 0.6 {                                                           // pop sparkles

@@ -363,7 +363,9 @@ final class StatusModel {
                 sub = "Finished in \(Self.duration(s.since - s.workStart))"
             }
             // Seconds until Done hands back to idle, so he can put the flag away first.
-            let left = done.map { Self.doneHold - (now - $0.since) }.max() ?? 99
+            // Once the last one runs out, Done can still be showing for a moment until the next poll:
+            // that's 0 left (flag already away), not "plenty left", or the flag pops back out.
+            let left = done.map { Self.doneHold - (now - $0.since) }.max() ?? (isPreview ? 99 : 0)
             if !isPreview, let next = detailInfo().0?.nextStep, !next.isEmpty {
                 // No "Done!" next to buttons: the label vanishing later would slide them under your finger.
                 var sc = Scene(mood: .done, t: t, title: "", subtitle: "", options: next); sc.doneLeft = left
