@@ -110,6 +110,8 @@ private enum C {
 private func clamp01(_ x: Double) -> Double { min(1, max(0, x)) }
 private func seg(_ t: Double, _ a: Double, _ b: Double) -> Double { clamp01((t - a) / (b - a)) }
 private func power2Out(_ x: Double) -> Double { 1 - (1 - x) * (1 - x) }
+/// Overshoots a little past 1 before settling: for things that pop into place.
+private func backOut(_ x: Double) -> Double { let y = x - 1; return 1 + 2.4 * y * y * y + 1.4 * y * y }
 private func power2InOut(_ x: Double) -> Double { x < 0.5 ? 2 * x * x : 1 - pow(-2 * x + 2, 2) / 2 }
 private func power3In(_ x: Double) -> Double { x * x * x }
 private func lerp(_ a: Double, _ b: Double, _ k: Double) -> Double { a + (b - a) * k }
@@ -1275,25 +1277,66 @@ enum Renderer {
         let k = power2InOut(seg(sc.toolT, 0, 0.35))                      // blend from the last activity
         if k < 1 { p = mixPose(activityPose(activity(for: sc.prevTool), t), p, k) }
         if let poseTweak { p = poseTweak(p) }
-        let shown = k < 0.5 ? activity(for: sc.prevTool) : now           // props switch halfway through
+        let prev = activity(for: sc.prevTool)
+        let shown = k < 0.5 ? prev : now                                 // props switch halfway through
+        // The old props go away over the first half of the switch and the new ones arrive over
+        // the second, so nothing just blinks in. Starting to work brings them in too.
+        var a = prev == now ? 1 : (k < 0.5 ? 1 - seg(sc.toolT, 0, 0.175) : seg(sc.toolT, 0.175, 0.5))
+        a = min(a, seg(t, 0, 0.35))
+        let hand = CGPoint(x: 100, y: 30), front = CGPoint(x: 53, y: 44)
         switch shown {
         case .edit, .agent:
-            if !compact { drawWall(c, t) }
-            drawMascot(c, p, prop: drawHammer)
-            drawSparks(c, t)
-            if shown == .agent && !compact { drawHelper(c, t) }
+            if !compact { riseIn(c, a) { c in drawWall(c, t) } }
+            drawMascot(c, p, prop: { c in popIn(c, a, at: hand, drawHammer) })
+            if a >= 1 { drawSparks(c, t) }
+            if shown == .agent && !compact { dropIn(c, a) { c in drawHelper(c, t) } }
         case .thinking:
             drawMascot(c, p)
             if !compact { drawThought(c, t) }
-        case .read: drawMascot(c, p, bodyProp: { c in drawBookLoop(c, t) })
-        case .search: drawMascot(c, p, prop: { c in drawGlass(c) })
+        case .read: drawMascot(c, p, bodyProp: { c in popIn(c, a, at: front) { c in drawBookLoop(c, t) } })
+        case .search: drawMascot(c, p, prop: { c in popIn(c, a, at: hand) { c in drawGlass(c) } })
         case .bash:
-            if !compact { drawMonitor(c, t) }
-            drawMascot(c, p, bodyProp: { c in drawKeyboard(c, t) })
-        case .web: drawMascot(c, p, bodyProp: { c in drawBinoculars(c, p, t) })
-        case .plan: drawMascot(c, p, prop: { c in drawPencil(c) }, bodyProp: { c in drawClipboard(c, t) })
-        case .tool: drawMascot(c, p, prop: { c in drawWrench(c) })
+            if !compact { dropIn(c, a) { c in drawMonitor(c, t) } }
+            drawMascot(c, p, bodyProp: { c in popIn(c, a, at: CGPoint(x: 53, y: 55)) { c in drawKeyboard(c, t) } })
+        case .web: drawMascot(c, p, bodyProp: { c in popIn(c, a, at: CGPoint(x: 53, y: 18)) { c in drawBinoculars(c, p, t) } })
+        case .plan: drawMascot(c, p, prop: { c in popIn(c, a, at: hand) { c in drawPencil(c) } },
+                               bodyProp: { c in popIn(c, a, at: front) { c in drawClipboard(c, t) } })
+        case .tool: drawMascot(c, p, prop: { c in popIn(c, a, at: hand) { c in drawWrench(c) } })
         }
+    }
+
+    // How props arrive and leave (a: 0 gone ... 1 in place; run it backwards to leave).
+
+    /// Grows out of a point with a little overshoot: things in his hands or in front of him.
+    private static func popIn(_ c: CGContext, _ a: Double, at o: CGPoint, _ draw: (CGContext) -> Void) {
+        guard a > 0.01 else { return }
+        if a >= 1 { draw(c); return }
+        let s = CGFloat(max(0, backOut(a)))
+        c.saveGState()
+        c.translateBy(x: o.x, y: o.y); c.scaleBy(x: s, y: s); c.translateBy(x: -o.x, y: -o.y)
+        draw(c)
+        c.restoreGState()
+    }
+
+    /// Lowers in from above the bar, like the lamp: the monitor, the little helper.
+    private static func dropIn(_ c: CGContext, _ a: Double, _ draw: (CGContext) -> Void) {
+        guard a > 0.01 else { return }
+        if a >= 1 { draw(c); return }
+        c.saveGState()
+        c.translateBy(x: 0, y: -130 * CGFloat(1 - power2Out(a)))
+        draw(c)
+        c.restoreGState()
+    }
+
+    /// Comes up out of the floor: the wall.
+    private static func riseIn(_ c: CGContext, _ a: Double, _ draw: (CGContext) -> Void) {
+        guard a > 0.01 else { return }
+        if a >= 1 { draw(c); return }
+        c.saveGState()
+        c.clip(to: CGRect(x: -1000, y: -1000, width: 3000, height: 1000 + G.ground))
+        c.translateBy(x: 0, y: 100 * CGFloat(1 - power2Out(a)))
+        draw(c)
+        c.restoreGState()
     }
 
     /// Thinking: little pixel dots float up from beside his head and fade, like his snoring Z's.
@@ -1434,9 +1477,10 @@ enum Renderer {
         p.gx = 0; p.gy = min(0, p.gy)                     // never wander off
         var bodyProp: ((CGContext) -> Void)?
         var armProp: ((CGContext) -> Void)?
+        let a = env(u, 0.3, actDuration(act) - 0.3, actDuration(act))      // props pop in and out
         switch act {
-        case .watch: armProp = { c in drawWatch(c) }
-        case .bubbles: armProp = { c in drawWand(c) }
+        case .watch: armProp = { c in popIn(c, a, at: CGPoint(x: 99, y: 37), drawWatch) }
+        case .bubbles: armProp = { c in popIn(c, a, at: CGPoint(x: 104, y: 10), drawWand) }
         case .bubblegum: bodyProp = { c in drawGum(c, u) }
         case .shades: bodyProp = { c in drawShades(c, u, p) }
         default: break
@@ -1451,11 +1495,13 @@ enum Renderer {
         if !compact { drawPlant(c, species: sc.plantSpecies, growth: sc.plantGrowth, popT: sc.plantPopT, sparkle: f.act == .water ? x : -1) }
         var armProp: ((CGContext) -> Void)?
         var bodyProp: ((CGContext) -> Void)?
+        let hand = CGPoint(x: 100, y: 30)
+        let a = f.act.map { env(x, 0.3, actDuration($0) - 0.3, actDuration($0)) } ?? 1     // props pop in and out
         switch f.act {
         case .coffee?: bodyProp = { c in drawMug(c, x) }
-        case .bubbles?: armProp = { c in drawWand(c) }
-        case .watch?: armProp = { c in drawWatch(c) }
-        case .water?: armProp = { c in drawCan(c) }
+        case .bubbles?: armProp = { c in popIn(c, a, at: CGPoint(x: 104, y: 10), drawWand) }
+        case .watch?: armProp = { c in popIn(c, a, at: CGPoint(x: 99, y: 37), drawWatch) }
+        case .water?: armProp = { c in popIn(c, a, at: hand, drawCan) }
         case .book?: bodyProp = { c in drawBook(c, x) }
         case .shades?: bodyProp = { c in drawShades(c, x, p) }
         case .bubblegum?: bodyProp = { c in drawGum(c, x) }
