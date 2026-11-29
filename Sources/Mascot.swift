@@ -361,7 +361,7 @@ private func toolPose(_ t: Double) -> Pose {
 // a butterfly chase or a ball kick, which end where a normal walk would. Everything is a pure
 // function of time, like the rest of his animation, so it stays smooth and repeatable.
 
-enum IdleAct { case stretch, wave, dance, jumpingJacks, watch, coffee, juggle, book, sneeze, bubblegum, bubbles, shades, nightYawn, water }
+enum IdleAct { case stretch, wave, dance, jumpingJacks, watch, coffee, juggle, sneeze, bubblegum, bubbles, shades, nightYawn, water }
 enum IdleWalk { case normal, hops, chaseBug, kickBall }
 
 private let actSlot = 4.6
@@ -377,7 +377,6 @@ private func actDuration(_ a: IdleAct) -> Double {
     case .watch: return 2.8
     case .coffee: return 3.8
     case .juggle: return 4.2
-    case .book: return 4.4
     case .sneeze: return 2.4
     case .bubblegum: return 4.0
     case .bubbles: return 4.4
@@ -393,7 +392,7 @@ private func rawAct(_ n: Int, seed: Int, hour: Int, roll: inout LCG) -> IdleAct?
     var pool: [(IdleAct, Double)] = [
         (.stretch, 1), (.wave, 1), (.dance, 1), (.jumpingJacks, 0.7), (.watch, 1), (.bubbles, 1),
         (.coffee, hour >= 5 && hour < 11 ? 3 : 0.8),          // morning coffee
-        (.juggle, 1), (.book, 1), (.sneeze, 0.6), (.bubblegum, 0.8)]
+        (.juggle, 1), (.sneeze, 0.6), (.bubblegum, 0.8)]
     if hour >= 12 && hour < 17 { pool.append((.shades, 1.5)) }     // afternoon shades
     if hour >= 23 || hour < 5 { pool.append((.nightYawn, 2.5)) }   // late-night yawns
     if n % 2 == 1 { pool.append((.water, 1.2)) }                    // the plant is at the right end
@@ -529,12 +528,6 @@ private func actPose(_ a: IdleAct, _ x: Double, t: Double) -> Pose {
         p.lArm.dy = CGFloat((-6 * max(0, sin(b)) - 4) * e); p.rArm.dy = CGFloat((-6 * max(0, -sin(b)) - 4) * e)
         p.lArm.dx = CGFloat(-3 * e); p.rArm.dx = CGFloat(3 * e)
         p.eyeDY = CGFloat(-3 * e); p.eyeDX = CGFloat(3 * sin(x * 2 * .pi * 0.9) * e)
-    case .book:                                       // eyes down, scanning the lines
-        let k = env(x, 0.4, 3.9, 4.4)
-        p.eyeDY = CGFloat(3 * k); p.eyeDX = CGFloat(3 * sin(x * 2.6) * k)
-        p.lArm.dx = CGFloat(-3 * k); p.rArm.dx = CGFloat(3 * k)
-        p.lArm.dy = CGFloat(4 * k); p.rArm.dy = p.lArm.dy
-        if x > 2.1 && x < 2.35 { p.blink = 0.15 }
     case .bubbles:                                    // holds up a wand and blows bubbles, twice
         let k = env(x, 0.4, 3.8, 4.4)
         p.rArm.dy = CGFloat(-12 * k); p.rArm.dx = CGFloat(-2 * k); p.rArm.rot = CGFloat(-20 * k)
@@ -1371,7 +1364,7 @@ enum Renderer {
         c.restoreGState()
     }
 
-    private static func drawBookLoop(_ c: CGContext, _ t: Double) { drawBook(c, t, loop: true) }
+    private static func drawBookLoop(_ c: CGContext, _ t: Double) { drawBook(c, t) }
 
     // Magnifying glass in the right hand (arm space).
     private static func drawGlass(_ c: CGContext) {
@@ -1502,7 +1495,6 @@ enum Renderer {
         case .bubbles?: armProp = { c in popIn(c, a, at: CGPoint(x: 104, y: 10), drawWand) }
         case .watch?: armProp = { c in popIn(c, a, at: CGPoint(x: 99, y: 37), drawWatch) }
         case .water?: armProp = { c in popIn(c, a, at: hand, drawCan) }
-        case .book?: bodyProp = { c in drawBook(c, x) }
         case .shades?: bodyProp = { c in drawShades(c, x, p) }
         case .bubblegum?: bodyProp = { c in drawGum(c, x) }
         default: break
@@ -1783,10 +1775,7 @@ enum Renderer {
 
     /// The book from our side: the back of its covers and the spine, with a thin strip of page
     /// edges along the top. (He's the one reading the pages.)
-    private static func drawBook(_ c: CGContext, _ x: Double, loop: Bool = false) {
-        let k = loop ? 1 : CGFloat(env(x, 0.4, 3.9, 4.4))
-        guard k > 0.02 else { return }
-        c.saveGState(); c.setAlpha(k)
+    private static func drawBook(_ c: CGContext, _ x: Double) {
         fill(c, C.paper, CGRect(x: 29, y: 28, width: 49, height: 3))             // page edges peeking over the top
         fill(c, C.capDark, CGRect(x: 27, y: 30, width: 26, height: 20))          // left cover
         fill(c, C.capDark, CGRect(x: 54, y: 30, width: 26, height: 20))          // right cover
@@ -1795,12 +1784,11 @@ enum Renderer {
         fill(c, C.ink, CGRect(x: 52, y: 29, width: 3, height: 22))               // spine
         fill(c, C.gold, CGRect(x: 60, y: 40, width: 12, height: 3))              // title band
         let u = fmod(x, 3.2)                                                    // now and then a page flicks over the top
-        if (loop && u > 2.6) || (!loop && x > 2.0 && x < 2.45) {
-            let v = loop ? seg(u, 2.6, 3.05) : seg(x, 2.0, 2.45)
+        if u > 2.6 {
+            let v = seg(u, 2.6, 3.05)
             let px = 74 - CGFloat(40 * v)
             fill(c, C.paper, CGRect(x: px, y: 25 - CGFloat(4 * sin(.pi * v)), width: 8, height: 3))
         }
-        c.restoreGState()
     }
 
     private static func drawShades(_ c: CGContext, _ x: Double, _ p: Pose) {
