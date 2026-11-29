@@ -492,14 +492,14 @@ final class MascotView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         guard let c = NSGraphicsContext.current?.cgContext else { return }
-        if showingDetails {
-            if !compact { Renderer.pillRects = [] }       // no pills while the details view is up
-            Renderer.draw(c, bounds: NSRect(x: 0, y: 0, width: 46, height: bounds.height), scene: model.scene(), compact: true)
-            let (d, l) = model.detailInfo()
-            DetailsRenderer.draw(c, bounds: bounds, details: d, limits: l)
-        } else {
-            Renderer.draw(c, bounds: bounds, scene: model.scene(), compact: compact)
-        }
+        let scene = model.scene()
+        guard !compact, showingDetails else { Renderer.draw(c, bounds: bounds, scene: scene, compact: compact); return }
+        Renderer.pillRects = []                                   // no pills while the details view is up
+        // Drawn where he stands on the full bar, so opening details doesn't move him.
+        let home = bounds.minX + 8 + 75.5 * bounds.height / 110
+        Renderer.draw(c, bounds: NSRect(x: home - 23, y: 0, width: 46, height: bounds.height), scene: scene, compact: true)
+        let (d, l) = model.detailInfo()
+        DetailsRenderer.draw(c, bounds: bounds, details: d, limits: l)
     }
 }
 
