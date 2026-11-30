@@ -538,9 +538,9 @@ private func actPose(_ a: IdleAct, _ x: Double, t: Double) -> Pose {
         p.lArm.dy = CGFloat((-6 * max(0, sin(b)) - 4) * e); p.rArm.dy = CGFloat((-6 * max(0, -sin(b)) - 4) * e)
         p.lArm.dx = CGFloat(-3 * e); p.rArm.dx = CGFloat(3 * e)
         p.eyeDY = CGFloat(-3 * e); p.eyeDX = CGFloat(3 * sin(x * 2 * .pi * 0.9) * e)
-    case .bubbles:                                    // holds up a wand and blows bubbles, twice
+    case .bubbles:                                    // holds the wand up to his mouth and blows, twice
         let k = env(x, 0.4, 3.8, 4.4)
-        p.rArm.dy = CGFloat(-12 * k); p.rArm.dx = CGFloat(-2 * k); p.rArm.rot = CGFloat(-20 * k)
+        p.rArm.dy = CGFloat(-6 * k); p.rArm.dx = CGFloat(-4 * k)
         let blow = (x > 0.7 && x < 1.3) || (x > 2.2 && x < 2.8)
         if blow { p.eyes = .focused; p.bodyRot = 2; p.bodyDX = 1.5 }
         else { p.eyeDX = CGFloat(4 * k); p.eyeDY = CGFloat(-3 * k) }          // watching them float
@@ -1512,7 +1512,7 @@ enum Renderer {
         let a = env(u, 0.3, actDuration(act) - 0.3, actDuration(act))      // props pop in and out
         switch act {
         case .watch: armProp = { c in popIn(c, a, at: CGPoint(x: 99, y: 37), drawWatch) }
-        case .bubbles: armProp = { c in popIn(c, a, at: CGPoint(x: 104, y: 10), drawWand) }
+        case .bubbles: armProp = { c in popIn(c, a, at: CGPoint(x: 96, y: 35), drawWand) }
         case .bubblegum: bodyProp = { c in drawGum(c, u) }
         case .shades: bodyProp = { c in drawShades(c, u, p) }
         default: break
@@ -1531,7 +1531,7 @@ enum Renderer {
         let a = f.act.map { env(x, 0.3, actDuration($0) - 0.3, actDuration($0)) } ?? 1     // props pop in and out
         switch f.act {
         case .coffee?: bodyProp = { c in drawMug(c, x) }
-        case .bubbles?: armProp = { c in popIn(c, a, at: CGPoint(x: 104, y: 10), drawWand) }
+        case .bubbles?: armProp = { c in popIn(c, a, at: CGPoint(x: 96, y: 35), drawWand) }
         case .watch?: armProp = { c in popIn(c, a, at: CGPoint(x: 99, y: 37), drawWatch) }
         case .water?: armProp = { c in popIn(c, a, at: hand, drawCan) }
         case .shades?: bodyProp = { c in drawShades(c, x, p) }
@@ -1769,9 +1769,10 @@ enum Renderer {
     }
 
     /// Bubble wand in the right hand (arm space).
+    /// Arm space: the stick runs from his hand across to the hoop, which sits in front of his mouth.
     private static func drawWand(_ c: CGContext) {
-        fill(c, C.gold, CGRect(x: 103, y: 4, width: 3, height: 24))
-        pixelDisc(c, C.gold, cx: 104.5, cy: -2.5, r: 8, cell: 2.5, ring: 2.6)
+        fill(c, C.gold, CGRect(x: 65, y: 34, width: 34, height: 3))
+        pixelDisc(c, C.gold, cx: 58, cy: 35.5, r: 8, cell: 2.5, ring: 2.6)
     }
 
     /// Soap bubbles from two blows: drift up and to the right, wobble, then pop.
@@ -1781,8 +1782,9 @@ enum Renderer {
             let u = (x - t0) / 1.5
             guard u >= 0, u <= 1.08 else { continue }
             var r = LCG(i * 17 + 3)
-            let bx = 114 + CGFloat(38 * u) + CGFloat(4 * sin(u * 9 + Double(i))) + CGFloat(r.next() * 6)
-            let by = 6 - CGFloat(16 * u) + CGFloat(r.next() * 8)
+            // Out of the hoop at his mouth, off to the right past his eye, then up and away.
+            let bx = 54 + CGFloat(80 * u) + CGFloat(4 * sin(u * 9 + Double(i)) * u) + CGFloat(r.next() * 8 * u)
+            let by = 30 - CGFloat(40 * pow(u, 1.6)) + CGFloat((r.next() - 0.5) * 8 * u)
             if u > 1 {                                          // pop
                 c.setFillColor(C.paper.copy(alpha: 0.8)!)
                 for (dx, dy) in [(-4.0, 0.0), (4.0, 0.0), (0.0, -4.0), (0.0, 4.0)] {

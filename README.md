@@ -15,6 +15,8 @@ A little Claude on your MacBook Touch Bar that shows what Claude Code is doing.
 
 ![Thinking, reading, searching, editing, commands, web, subagent, planning](docs/images/working.png)
 
+He also follows regular chats in the Claude desktop app: he thinks while Claude replies and waves his flag when it's done. This uses the Accessibility permission, and only looks for Claude's stop button, never your messages.
+
 ## When nothing's going on
 
 He hangs out, and every so often does something.

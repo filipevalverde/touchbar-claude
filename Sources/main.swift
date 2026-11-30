@@ -65,6 +65,8 @@ final class StatusModel {
         lastPoll = now
         plant.tick(active: idleSeconds() < 60)          // you've touched the keyboard/trackpad in the last minute
         sessions = Self.readSessions()
+        ChatWatcher.shared.tick()                       // chats in the Claude app (no hooks there)
+        if let chat = ChatWatcher.shared.session { sessions.append(chat) }
         var m = computeMood()
         if let p = preview {
             if now < p.until { m = p.mood } else { preview = nil }
