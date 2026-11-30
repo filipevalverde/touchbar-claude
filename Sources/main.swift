@@ -556,8 +556,10 @@ final class MascotView: NSView {
     }
 
     /// The grey of the system's control-strip buttons (brightness, volume...). Without it the
-    /// minimized button shows the darker strip behind them.
-    static let buttonGrey = CGColor(srgbRed: 70 / 255, green: 70 / 255, blue: 70 / 255, alpha: 1)
+    /// minimized button shows the darker strip behind them. macOS color-converts what we hand
+    /// the Touch Bar, which lifts greys (70 came out as 88), so this is the value that comes out
+    /// as the buttons' 70; measured with a Touch Bar screenshot (`screencapture -b`).
+    static let buttonGrey = CGColor(srgbRed: 54 / 255, green: 54 / 255, blue: 54 / 255, alpha: 1)
 
     private func drawContent(_ c: CGContext) {
         if compact { c.setFillColor(Self.buttonGrey); c.fill(bounds) }
