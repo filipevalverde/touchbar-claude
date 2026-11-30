@@ -48,8 +48,9 @@ struct Scene {
 
 /// He pops up out of the ground and waves.
 let helloDuration = 2.2
-/// He waves, then hops down into the ground and is gone.
-let byeDuration = 2.0
+/// He waves, then hops down into the ground and is gone (after finishing what he was doing:
+/// see Renderer.byeLead).
+let byeDuration = 1.55
 
 /// Waving hello or goodbye: right arm up, swinging, happy eyes (like the idle wave).
 private func greetPose(_ x: Double, _ k: Double, t: Double) -> Pose {
@@ -955,7 +956,7 @@ enum Renderer {
                 return
             }
         }
-        if sc.bye >= 0 { drawGreeting(c, sc.bye, leaving: true); return }
+        if sc.bye >= 0 { drawBye(c, sc, compact: compact); return }
         if sc.hello >= 0 && sc.hello < helloDuration { drawGreeting(c, sc.hello, leaving: false); return }
         if sc.sleep >= 0 || sc.wake >= 0 {
             // Working when the Touch Bar dims: he switches the lamp off and keeps going.
@@ -1007,21 +1008,60 @@ enum Renderer {
         }
     }
 
+    /// Before waving goodbye he finishes the act he's in (watering, juggling...) and walks back
+    /// to his spot: this long, counted from the moment Claude closed.
+    static func byeLead(_ sc: Scene) -> Double {
+        let p = byePlan(sc, at: sc.t)
+        return p.actLeft + walkHomeDuration(p.gx)
+    }
+
+    private static func byePlan(_ sc: Scene, at t0: Double) -> (actLeft: Double, gx: CGFloat) {
+        guard sc.mood == .idle else { return (0, 0) }
+        let f = idleFrame(t0, seed: sc.seed, hour: sc.hour)
+        guard let a = f.act else { return (0, f.pose.gx) }
+        let left = max(0, actDuration(a) - f.actT)
+        return (left, f.pose.gx)                       // acts happen in place
+    }
+
+    private static func drawBye(_ c: CGContext, _ sc: Scene, compact: Bool) {
+        let t0 = sc.t - sc.bye                            // where he was when Claude closed
+        let plan = byePlan(sc, at: t0)
+        let walk = walkHomeDuration(plan.gx)
+        if sc.mood == .idle && !compact {
+            if sc.bye < plan.actLeft + walk {
+                drawPlant(c, species: sc.plantSpecies, growth: sc.plantGrowth, popT: 99, sparkle: -1)
+            }
+            if sc.bye < plan.actLeft {                    // let him finish
+                drawIdle(c, idleFrame(sc.t, seed: sc.seed, hour: sc.hour), sc, compact: false)
+                return
+            }
+            if sc.bye < plan.actLeft + walk {             // then back to his spot
+                drawMascot(c, walkHomePose(sc.bye - plan.actLeft, from: plan.gx))
+                return
+            }
+            drawPlant(c, species: sc.plantSpecies, growth: sc.plantGrowth, popT: 99, sparkle: -1)
+        } else if sc.mood == .idle && compact && sc.bye < plan.actLeft + walk {
+            drawCompactIdle(c, sc.t, seed: sc.seed)
+            return
+        }
+        drawGreeting(c, sc.bye - plan.actLeft - walk, leaving: true)
+    }
+
     /// Hello: up out of the ground (a little overshoot, like the props), then a wave.
     /// Bye: a wave, a crouch, and down into the ground.
     private static func drawGreeting(_ c: CGContext, _ x: Double, leaving: Bool) {
         let drop: Double, k: Double
         if leaving {
-            k = env(x, 0.3, 1.1, 1.35)
-            let d = seg(x, 1.4, 1.85)
+            k = env(x, 0.3, 0.95, 1.15)
+            let d = seg(x, 1.2, 1.45)
             drop = d * d * 100
         } else {
             drop = 100 * (1 - backOut(seg(x, 0, 0.45)))
             k = env(max(0, x - 0.45), 0.3, 1.4, 1.75)
         }
         var p = greetPose(x, k, t: x)
-        if leaving, x > 1.25 && x < 1.45 {                    // crouches before he drops
-            let q = sin(.pi * seg(x, 1.25, 1.45))
+        if leaving, x > 1.05 && x < 1.25 {                    // crouches before he drops
+            let q = sin(.pi * seg(x, 1.05, 1.25))
             p.bodySY = CGFloat(1 - 0.08 * q); p.bodyDY = CGFloat(4 * q)
         }
         guard drop < 99 else { return }

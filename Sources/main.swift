@@ -89,8 +89,12 @@ final class StatusModel {
     }
 
     /// When he last appeared (Claude opened) and when he started leaving (Claude closed).
-    var helloAt: Double?
+    var helloAt: Double? {
+        didSet { if let h = helloAt { animStart = h + helloDuration } }   // his routine starts after the wave
+    }
     var byeAt: Double?
+    /// Seconds he spends finishing up before the goodbye wave (set when it starts).
+    var byeLead = 0.0
 
     private var idleSeed = Int.random(in: 0..<1_000_000)
     private var ideaIntro = false
@@ -795,8 +799,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         if away, !dormant, model.byeAt == nil {
             guard timer != nil, !model.touchBarIsOff, !steppedAside else { goDormant(); return }
             model.helloAt = nil
-            model.byeAt = CACurrentMediaTime()                  // wave goodbye, then go
-            DispatchQueue.main.asyncAfter(deadline: .now() + byeDuration + 0.15) { [weak self] in
+            model.byeLead = Renderer.byeLead(model.scene())
+            model.byeAt = CACurrentMediaTime()                  // finish up, wave goodbye, then go
+            DispatchQueue.main.asyncAfter(deadline: .now() + model.byeLead + byeDuration + 0.15) { [weak self] in
                 guard let self, self.model.byeAt != nil else { return }
                 self.model.byeAt = nil
                 if !Self.claudeAppOpen && !StatusModel.anySessions { self.goDormant() }
