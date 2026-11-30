@@ -1387,10 +1387,13 @@ enum Renderer {
         let hand = CGPoint(x: 100, y: 30), front = CGPoint(x: 53, y: 44)
         switch shown {
         case .edit, .agent:
-            if !compact { riseIn(c, a) { c in drawWall(c, t) } }
+            // Subagent: the mini Clawd stands where the hammer comes down and builds the wall
+            // himself, getting bonked on the head every strike.
+            let helper = shown == .agent && !compact
+            if helper { dropIn(c, a) { c in drawHelper(c, t) } }
+            else if !compact { riseIn(c, a) { c in drawWall(c, t) } }
             drawMascot(c, p, prop: { c in popIn(c, a, at: hand, drawHammer) })
             if a >= 1 { drawSparks(c, t) }
-            if shown == .agent && !compact { dropIn(c, a) { c in drawHelper(c, t) } }
         case .thinking:
             drawMascot(c, p)
             if !compact { drawThought(c, t) }
@@ -1579,12 +1582,24 @@ enum Renderer {
         }
     }
 
-    /// A mini Clawd hammering beside him (subagent at work), half a beat out of step.
+    /// A mini Clawd (the subagent), right under the big hammer, building his own little wall
+    /// half a beat out of step. Each big strike squashes him and makes him wince.
     private static func drawHelper(_ c: CGContext, _ t: Double) {
+        let s: CGFloat = 0.45
+        let ht = t + hammerPeriod / 2
+        let since = t < hammerImpact ? 99 : fmod(t - hammerImpact, hammerPeriod)
+        let bonk = CGFloat(max(0, 1 - since / 0.22))
+        let x0 = 133 - G.bodyPivot.x * s                          // his head's centre is where the hammer lands
+        drawWall(c, ht, at: x0 + 135 * s - 3, cols: 3)                // full-size bricks, at the end of his hammer
         c.saveGState()
-        c.translateBy(x: 150, y: G.ground * 0.55)
-        c.scaleBy(x: 0.45, y: 0.45)
-        drawMascot(c, workingPose(t + hammerPeriod / 2), prop: drawHammer)
+        c.translateBy(x: x0, y: G.ground)
+        c.scaleBy(x: 1, y: 1 - 0.22 * bonk * bonk)               // squashed into the floor
+        c.translateBy(x: 0, y: -G.ground * s)
+        c.scaleBy(x: s, y: s)
+        var p = workingPose(ht)
+        if bonk > 0.2 { p.eyes = .happy; p.eyeDX = 0 }          // eyes squeezed shut
+        drawMascot(c, p, prop: drawHammer)
+        drawSparks(c, ht)
         c.restoreGState()
     }
 
@@ -2073,14 +2088,14 @@ enum Renderer {
 
     // MARK: World effects
 
-    private static func drawWall(_ c: CGContext, _ t: Double) {
-        // A brick lands every second hammer strike; the wall resets after 16 bricks.
+    private static func drawWall(_ c: CGContext, _ t: Double, at left: CGFloat = 135, cols: Int = 4) {
+        // A brick lands every second hammer strike; the wall resets once it's 4 rows high.
         let strikes = t < hammerImpact ? 0 : Int((t - hammerImpact) / hammerPeriod) + 1
-        let n = (strikes / 2) % 17
+        let n = (strikes / 2) % (4 * cols + 1)
         for i in 0..<n {
-            let row = i / 4, col = i % 4
+            let row = i / cols, col = i % cols
             var y = G.ground - CGFloat(row + 1) * 8 + 1
-            let x = 135 + CGFloat(col) * 13 + (row % 2 == 1 ? 6 : 0)
+            let x = left + CGFloat(col) * 13 + (row % 2 == 1 ? 6 : 0)
             var color = C.brick
             if i == n - 1 {
                 let landed = hammerImpact + Double(2 * n - 1) * hammerPeriod

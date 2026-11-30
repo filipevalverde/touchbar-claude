@@ -7,6 +7,9 @@
 
 state="$1"
 
+# Touchbar Claude runs `claude -p /cost` now and then to renew the login; that isn't a session.
+[ -n "$CLAUDEBAR_SKIP" ] && { cat >/dev/null; exit 0; }
+
 # Launch Touchbar Claude when a Claude Code session starts, instead of at login.
 # install.sh fills in __TOUCHBAR_CLAUDE_APP__ with this repo's build/Touchbar Claude.app.
 # SessionStart passes "idle". Backgrounded + silenced: hooks must not print or block.

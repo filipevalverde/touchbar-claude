@@ -63,7 +63,7 @@ final class UsageFetcher {
         URLSession.shared.dataTask(with: req) { [weak self] data, resp, err in
             guard let self else { return }
             let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-            if code == 401 { self.finish(error: Self.waiting); return }     // Claude Code will renew it
+            if code == 401 { self.finish(error: Self.waiting); self.askClaudeCodeToRenew(); return }
             guard err == nil, code == 200, let data,
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
                 self.finish(error: err.map { "network: \($0.localizedDescription)" } ?? "usage HTTP \(code)")
@@ -125,11 +125,50 @@ final class UsageFetcher {
         }
         let expiresMs = (o["expiresAt"] as? NSNumber)?.doubleValue ?? 0
         guard expiresMs == 0 || expiresMs / 1000 > Date().timeIntervalSince1970 else {
-            finish(error: Self.waiting)                 // keep the last numbers; try again next round
+            finish(error: Self.waiting)                 // keep the last numbers meanwhile
+            askClaudeCodeToRenew()
             done(nil); return
         }
         done(token)
     }
 
     static let waiting = "waiting for Claude Code to renew its login"
+
+    // MARK: Renewal (done by Claude Code itself)
+
+    private var lastRenew = 0.0
+
+    /// The login only gets renewed when the `claude` command runs, so someone who works in the
+    /// desktop app all day ends up with an expired one and frozen numbers. `claude -p /cost` is a
+    /// local command (no prompt is sent, nothing counts against your limits), but it starts Claude
+    /// Code, which renews its own login. Then we fetch again. At most every 20 minutes.
+    private func askClaudeCodeToRenew() {
+        guard Thread.isMainThread else { DispatchQueue.main.async { self.askClaudeCodeToRenew() }; return }
+        let now = Date().timeIntervalSince1970
+        guard now - lastRenew > 20 * 60, let claude = Self.claudePath else { return }
+        lastRenew = now
+        DispatchQueue.global(qos: .utility).async {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: claude)
+            p.arguments = ["-p", "/cost", "--no-session-persistence"]
+            p.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/claudebar")
+            var env = ProcessInfo.processInfo.environment
+            env["CLAUDEBAR_SKIP"] = "1"                  // our hook ignores this run: it's not a session
+            p.environment = env
+            p.standardInput = FileHandle.nullDevice
+            p.standardOutput = FileHandle.nullDevice
+            p.standardError = FileHandle.nullDevice
+            guard (try? p.run()) != nil else { return }
+            let deadline = Date().addingTimeInterval(90)
+            while p.isRunning && Date() < deadline { usleep(200_000) }
+            if p.isRunning { p.terminate(); return }
+            DispatchQueue.main.async { self.fetch() }
+        }
+    }
+
+    private static var claudePath: String? {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        return ["\(home)/.local/bin/claude", "\(home)/.claude/local/claude", "/opt/homebrew/bin/claude", "/usr/local/bin/claude"]
+            .first { FileManager.default.isExecutableFile(atPath: $0) }
+    }
 }
