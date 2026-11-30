@@ -648,13 +648,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         return (shot, spot)
     }
 
-    /// Spotlight (⌘Space) takes over the Touch Bar and dismisses his bar, though it shows nothing
-    /// there itself. So once it's up he comes right back, and again after it closes.
+    /// While Spotlight (⌘Space) is open, macOS hides every third-party Touch Bar item, his
+    /// control-strip button included, and nothing brings them back until it closes. So he just
+    /// makes sure he's back the moment it closes.
     private var spotlightUp = false
     private func spotlightChanged(_ up: Bool) {
         guard up != spotlightUp else { return }
         spotlightUp = up
-        guard keepShowing, !steppedAside else { return }
+        guard !up, keepShowing, !steppedAside else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in self?.showBar() }
     }
 
