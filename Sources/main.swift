@@ -585,6 +585,8 @@ final class MascotView: NSView {
                 if p.x < Renderer.textStartX { onJump?() }
                 return
             }
+            // Tapping the mascot itself pokes him; tapping the text does the usual jump / details.
+            if p.x < Renderer.textStartX { Renderer.poke(); return }
         }
         onTap?()
     }
