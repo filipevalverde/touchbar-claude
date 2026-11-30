@@ -2429,7 +2429,40 @@ extension Renderer {
     }
 
     static func pokeFrame() -> PokeFrame? {
-        guard pokeEnabled, pokeCombo > 0 else { return nil }
+        guard pokeEnabled else { return nil }
+        return tapFrame() ?? petFrame()
+    }
+
+    // MARK: Petting: slide a finger back and forth over him
+
+    private static var petLast = -10.0           // last time the finger moved over him
+    private static var petStart = -10.0          // when this petting session began
+    private static var petX: CGFloat = 0         // finger position over him, -1 (left) ... 1 (right)
+    private static let petLinger = 0.9           // seconds he stays happy after the finger leaves
+
+    /// Called while a finger slides over the mascot. `x` is -1 (his left edge) ... 1 (his right).
+    static func pet(x: CGFloat) {
+        let now = pokeClock()
+        if now - petLast > petLinger { petStart = now }
+        petLast = now
+        petX = max(-1, min(1, x))
+    }
+
+    private static func petFrame() -> PokeFrame? {
+        let now = pokeClock(), since = now - petLast
+        guard since < petLinger else { return nil }
+        let u = now - petStart
+        let on = CGFloat(seg(u, 0, 0.2) * (1 - power2InOut(seg(since, 0.3, petLinger))))   // ease in and out
+        var f = PokeFrame(kind: 3, u: u, dur: .infinity)
+        f.rot = -petX * 5 * on                                                   // leans into your finger
+        let bob = CGFloat(sin(u * 2 * .pi * 1.8))                                // contented purr bob
+        f.sy = 1 - 0.04 * on * (1 + bob) / 2; f.sx = 1 + 0.03 * on * (1 + bob) / 2
+        f.eyes = on > 0.3 ? .happy : nil
+        return f
+    }
+
+    private static func tapFrame() -> PokeFrame? {
+        guard pokeCombo > 0 else { return nil }
         let kind = pokeKind(pokeCombo), dur = pokeDurations[kind]
         let u = pokeClock() - pokeAt
         guard u >= 0, u < dur else { return nil }
@@ -2493,6 +2526,17 @@ extension Renderer {
             let rise = CGFloat(power2Out(k)) * 26
             pixels(c, heart, x: G.body.minX - 22, y: 30 - rise, cell: 2.5)
             pixels(c, heart, x: G.body.maxX + 9, y: 36 - rise * 1.15, cell: 2.5)
+        case 3:                                          // petting: hearts drift up one after another
+            let heart = [" # # ", "#####", " ### ", "  #  "]
+            let fade = CGFloat(1 - seg(pokeClock() - petLast, 0.2, petLinger))
+            for i in 0..<3 {
+                let k = (f.u / 1.5 + Double(i) / 3).truncatingRemainder(dividingBy: 1)   // each loops every 1.5 s
+                guard f.u > Double(i) * 0.5 else { continue }
+                let a = CGFloat(sin(.pi * k)) * fade
+                c.setFillColor(C.pink.copy(alpha: a)!)
+                let side: CGFloat = i % 2 == 0 ? G.body.minX - 20 : G.body.maxX + 8
+                pixels(c, heart, x: side + CGFloat(sin(k * 2 * .pi)) * 3, y: 34 - CGFloat(k) * 36, cell: 2.5)
+            }
         default:                                         // stars circle his head
             let star = [" # ", "###", " # "]
             let alpha = CGFloat(seg(f.u, 0, 0.2) * (1 - seg(f.u, f.dur - 0.4, f.dur)))
