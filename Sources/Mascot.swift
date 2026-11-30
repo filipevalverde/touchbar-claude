@@ -42,6 +42,24 @@ struct Scene {
     var plantSpecies = 0         // today's plant
     var plantGrowth: Double = 1  // 0 = a sprout in a pot ... 1 = in bloom
     var plantPopT: Double = 99   // seconds since it last grew a stage (a little pop)
+    var hello: Double = -1       // seconds into "Hello!" (Claude just opened); < 0 otherwise
+    var bye: Double = -1         // seconds into "Bye!" (Claude closed; he leaves after it); < 0 otherwise
+}
+
+/// He pops up out of the ground and waves.
+let helloDuration = 2.2
+/// He waves, then hops down into the ground and is gone.
+let byeDuration = 2.0
+
+/// Waving hello or goodbye: right arm up, swinging, happy eyes (like the idle wave).
+private func greetPose(_ x: Double, _ k: Double, t: Double) -> Pose {
+    var p = Pose()
+    breathe(&p, t); blink(&p, t)
+    p.rArm.dy = CGFloat(-24 * k); p.rArm.dx = CGFloat(5 * k)
+    p.rArm.rot = CGFloat(-25 * k + 22 * k * sin(x * 11))
+    p.bodyRot = CGFloat(1.5 * k * sin(x * 5.5))
+    if k > 0.3 { p.eyes = .happy }
+    return p
 }
 
 // MARK: - Geometry & palette
@@ -937,6 +955,8 @@ enum Renderer {
                 return
             }
         }
+        if sc.bye >= 0 { drawGreeting(c, sc.bye, leaving: true); return }
+        if sc.hello >= 0 && sc.hello < helloDuration { drawGreeting(c, sc.hello, leaving: false); return }
         if sc.sleep >= 0 || sc.wake >= 0 {
             // Working when the Touch Bar dims: he switches the lamp off and keeps going.
             if sc.mood == .working { drawLampOff(c, sc, compact: compact) } else { drawSleepy(c, sc, compact: compact) }
@@ -985,6 +1005,31 @@ enum Renderer {
                 }
             }
         }
+    }
+
+    /// Hello: up out of the ground (a little overshoot, like the props), then a wave.
+    /// Bye: a wave, a crouch, and down into the ground.
+    private static func drawGreeting(_ c: CGContext, _ x: Double, leaving: Bool) {
+        let drop: Double, k: Double
+        if leaving {
+            k = env(x, 0.3, 1.1, 1.35)
+            let d = seg(x, 1.4, 1.85)
+            drop = d * d * 100
+        } else {
+            drop = 100 * (1 - backOut(seg(x, 0, 0.45)))
+            k = env(max(0, x - 0.45), 0.3, 1.4, 1.75)
+        }
+        var p = greetPose(x, k, t: x)
+        if leaving, x > 1.25 && x < 1.45 {                    // crouches before he drops
+            let q = sin(.pi * seg(x, 1.25, 1.45))
+            p.bodySY = CGFloat(1 - 0.08 * q); p.bodyDY = CGFloat(4 * q)
+        }
+        guard drop < 99 else { return }
+        c.saveGState()
+        c.clip(to: CGRect(x: -1000, y: -1000, width: 3000, height: 1000 + G.ground))
+        c.translateBy(x: 0, y: CGFloat(drop))
+        drawMascot(c, p)
+        c.restoreGState()
     }
 
     // MARK: Mascot

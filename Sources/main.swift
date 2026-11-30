@@ -88,6 +88,10 @@ final class StatusModel {
         tick()
     }
 
+    /// When he last appeared (Claude opened) and when he started leaving (Claude closed).
+    var helloAt: Double?
+    var byeAt: Double?
+
     private var idleSeed = Int.random(in: 0..<1_000_000)
     private var ideaIntro = false
 
@@ -341,6 +345,13 @@ final class StatusModel {
         let now = CACurrentMediaTime()
         if let began = sleepBeganAt { sc.sleep = now - began }
         else if now - wokeAt < sleepWakeDuration { sc.wake = now - wokeAt }
+        if let b = byeAt {
+            sc.bye = now - b; sc.sleep = -1; sc.wake = -1
+            sc.title = ""; sc.subtitle = ""; sc.options = []          // just the wave
+        } else if let h = helloAt, now - h < helloDuration {
+            sc.hello = now - h
+            sc.title = ""; sc.subtitle = ""; sc.options = []
+        }
         return sc
     }
 
@@ -777,26 +788,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         !NSRunningApplication.runningApplications(withBundleIdentifier: ChatWatcher.bundleID).isEmpty
     }
 
-    /// Wakes him onto the Touch Bar when Claude is around, and puts him away when it isn't.
+    /// Wakes him onto the Touch Bar when Claude is around (saying hello), and puts him away when
+    /// it isn't (after saying goodbye).
     private func updateDormant() {
         let away = !Self.claudeAppOpen && !StatusModel.anySessions
-        if away, !dormant || timer != nil {
-            dormant = true
-            timer?.invalidate(); timer = nil; fps = 0
-            PrivateTouchBar.dismiss(bar)
-            PrivateTouchBar.setControlStripPresence(trayId, false)
-            model.plant.save()
-            if dormantTimer == nil {                 // a Claude Code session in a terminal wakes him too
-                dormantTimer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in self?.updateDormant() }
+        if away, !dormant, model.byeAt == nil {
+            guard timer != nil, !model.touchBarIsOff, !steppedAside else { goDormant(); return }
+            model.helloAt = nil
+            model.byeAt = CACurrentMediaTime()                  // wave goodbye, then go
+            DispatchQueue.main.asyncAfter(deadline: .now() + byeDuration + 0.15) { [weak self] in
+                guard let self, self.model.byeAt != nil else { return }
+                self.model.byeAt = nil
+                if !Self.claudeAppOpen && !StatusModel.anySessions { self.goDormant() }
+                else { self.model.helloAt = CACurrentMediaTime() }    // came straight back
             }
+        } else if !away, model.byeAt != nil {                   // reopened mid-goodbye
+            model.byeAt = nil
+            model.helloAt = CACurrentMediaTime()
         } else if !away, dormant || timer == nil {
             dormant = false
             dormantTimer?.invalidate(); dormantTimer = nil
             PrivateTouchBar.setControlStripPresence(trayId, true)
             PrivateTouchBar.showCloseBox(false)
             model.tick()
+            model.helloAt = CACurrentMediaTime()
             showBar()
             setFrameRate(20)
+        }
+    }
+
+    private func goDormant() {
+        dormant = true
+        model.byeAt = nil
+        timer?.invalidate(); timer = nil; fps = 0
+        PrivateTouchBar.dismiss(bar)
+        PrivateTouchBar.setControlStripPresence(trayId, false)
+        model.plant.save()
+        if dormantTimer == nil {                 // a Claude Code session in a terminal wakes him too
+            dormantTimer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in self?.updateDormant() }
         }
     }
 
@@ -815,7 +844,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
     private func frame() {
         model.tick()
         frameN += 1
-        if frameN % 40 == 0, !Self.claudeAppOpen, model.sessions.isEmpty { updateDormant(); return }  // last session closed
+        if frameN % 40 == 0, !Self.claudeAppOpen, model.sessions.isEmpty { updateDormant() }  // last session closed
+        if timer == nil { return }
         checkScreenshot()
         if model.touchBarIsOff {                       // nothing on the bar to see: don't draw
             setFrameRate(2)
