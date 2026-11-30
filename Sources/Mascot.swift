@@ -420,8 +420,8 @@ private func rawAct(_ n: Int, seed: Int, hour: Int, roll: inout LCG) -> IdleAct?
     guard n > 0, roll.next() < 0.75 else { return nil }       // first slot after a change stays calm
     var pool: [(IdleAct, Double)] = [
         (.stretch, 1), (.wave, 1), (.dance, 1), (.jumpingJacks, 0.7), (.watch, 1), (.bubbles, 1),
-        (.coffee, hour >= 5 && hour < 11 ? 3 : 0.8),          // morning coffee
         (.juggle, 1), (.sneeze, 0.6), (.bubblegum, 0.8)]
+    if hour >= 5 && hour < 11 { pool.append((.coffee, 2.5)) }      // morning coffee
     if hour >= 12 && hour < 17 { pool.append((.shades, 1.5)) }     // afternoon shades
     if hour >= 23 || hour < 5 { pool.append((.nightYawn, 2.5)) }   // late-night yawns
     if n % 2 == 1 { pool.append((.water, 1.2)) }                    // the plant is at the right end
@@ -1039,7 +1039,15 @@ enum Renderer {
                 drawMascot(c, walkHomePose(sc.bye - plan.actLeft, from: plan.gx))
                 return
             }
-            drawPlant(c, species: sc.plantSpecies, growth: sc.plantGrowth, popT: 99, sparkle: -1)
+            // The plant sinks into the ground just ahead of him.
+            let d = seg(sc.bye - plan.actLeft - walk, 1.1, 1.35)
+            if d < 1 {
+                c.saveGState()
+                c.clip(to: CGRect(x: -1000, y: -1000, width: 3000, height: 1000 + G.ground))
+                c.translateBy(x: 0, y: CGFloat(d * d * 100))
+                drawPlant(c, species: sc.plantSpecies, growth: sc.plantGrowth, popT: 99, sparkle: -1)
+                c.restoreGState()
+            }
         } else if sc.mood == .idle && compact && sc.bye < plan.actLeft + walk {
             drawCompactIdle(c, sc.t, seed: sc.seed)
             return
