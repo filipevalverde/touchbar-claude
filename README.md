@@ -38,7 +38,7 @@ He switches the lamp off to save the screen. If Claude is working, he keeps goin
 Paste into Terminal:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/murdrd00/touchbar-claude/main/setup.sh | bash
+curl -fsSL https://raw.githubusercontent.com/filipevalverde/touchbar-claude/main/setup.sh | bash
 ```
 
 It walks you through each step and tells you when it's safe to close. Run it again to update.
@@ -47,18 +47,31 @@ Needs a Mac with a Touch Bar and Claude Code (or the Claude desktop app).
 
 ## Using it
 
-- **Tap:** jump to Claude. Tap again while Claude is in front to see details.
+- **Tap him:** poke him (see below).
+- **Tap the text:** jump to Claude. Tap again while Claude is in front to see details.
 - **Hold:** details.
 - **Tap a button:** answer Claude from the Touch Bar.
+
+### Poke him
+
+Tap the little guy to play with him. Tap faster for a bigger reaction:
+
+| Taps | What he does |
+|---|---|
+| 1–2 | Hops, with a little sparkle |
+| 3–4 quick taps | Giggles and wiggles, with happy eyes and hearts |
+| 5 quick taps | Gets dizzy, with stars circling his head |
+
+It works whatever he's doing. While Claude is asking you something, tapping him jumps to Claude instead.
 
 He starts with your Claude sessions and quits when they end.
 
 ## Uninstall
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/murdrd00/touchbar-claude/main/setup.sh | bash -s -- --uninstall
+curl -fsSL https://raw.githubusercontent.com/filipevalverde/touchbar-claude/main/setup.sh | bash -s -- --uninstall
 ```
 
 ---
 
-Based on [nokzon/touchbar-claude](https://github.com/nokzon/touchbar-claude).
+Based on [murdrd00/touchbar-claude](https://github.com/murdrd00/touchbar-claude), which is based on [nokzon/touchbar-claude](https://github.com/nokzon/touchbar-claude). This fork adds poking.

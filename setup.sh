@@ -1,12 +1,12 @@
 #!/bin/bash
 # Touchbar Claude setup: paste into Terminal and follow the steps.
 #
-#   curl -fsSL https://raw.githubusercontent.com/murdrd00/touchbar-claude/main/setup.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/filipevalverde/touchbar-claude/main/setup.sh | bash
 #
 # Downloads the latest version, builds it, connects it to Claude Code, and walks you through
 # the two macOS permissions. Re-run any time to update. To remove everything:
 #
-#   curl -fsSL https://raw.githubusercontent.com/murdrd00/touchbar-claude/main/setup.sh | bash -s -- --uninstall
+#   curl -fsSL https://raw.githubusercontent.com/filipevalverde/touchbar-claude/main/setup.sh | bash -s -- --uninstall
 #
 # See what it looks like without changing anything:  ... | bash -s -- --demo
 #
@@ -15,7 +15,7 @@
 
 set -euo pipefail
 
-REPO="murdrd00/touchbar-claude"
+REPO="filipevalverde/touchbar-claude"
 BRANCH="main"
 DEST="$HOME/Library/Application Support/Touchbar Claude"
 SRC="$DEST/src"
