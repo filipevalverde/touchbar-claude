@@ -260,8 +260,8 @@ final class StatusModel {
     private func idleSeconds() -> Double {
         let now = CACurrentMediaTime()
         if now - idleCache.at > 0.2 {
-            let any = CGEventType(rawValue: ~0)!
-            idleCache = (now, CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: any))
+            RealInput.shared.start()                    // no-op once running (or without Accessibility)
+            idleCache = (now, RealInput.shared.idleSeconds)
         }
         return idleCache.idle
     }
