@@ -48,6 +48,7 @@ Needs a Mac with a Touch Bar and Claude Code (or the Claude desktop app).
 ## Using it
 
 - **Tap him:** poke him (see below).
+- **Slide a finger back and forth over him:** pet him. He leans into your finger with happy eyes, and hearts float up.
 - **Tap the text:** jump to Claude. Tap again while Claude is in front to see details.
 - **Hold:** details.
 - **Tap a button:** answer Claude from the Touch Bar.
