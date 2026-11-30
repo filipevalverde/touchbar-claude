@@ -369,7 +369,7 @@ final class StatusModel {
     private func awakeScene() -> Scene {
         // While asleep the animation clock is paused at the moment he dozed off.
         // (Except while working: he keeps working with the lamp off.)
-        let t = (mood == .working ? nil : sleepBeganAt.map { max(0, $0 - animStart) }) ?? (CACurrentMediaTime() - animStart)
+        let t = max(0, (mood == .working ? nil : sleepBeganAt.map { max(0, $0 - animStart) }) ?? (CACurrentMediaTime() - animStart))   // 0 during the hello wave
         let now = Date().timeIntervalSince1970
         let isPreview = preview != nil
         switch mood {
