@@ -1,7 +1,8 @@
 #!/bin/sh
 # Touchbar Claude hook: records what each Claude Code session is doing.
 # Usage (from Claude Code hooks): claudebar-hook.sh idle|working|waiting|done|end
-# Writes ~/.claude/claudebar/sessions/<session_id> as: state since workStart updated tool
+# Writes ~/.claude/claudebar/sessions/<session_id> as:
+#   state since workStart updated tool toolStart toolEnd      (tool "-" = none, toolEnd 0 = still running)
 # Must stay silent on stdout (UserPromptSubmit output would be added to the prompt).
 
 state="$1"
@@ -43,7 +44,6 @@ if [ "$event" = "PreToolUse" ] && [ -n "$tool" ]; then
   } > "$now_dir/$sid.tmp" 2>/dev/null && mv -f "$now_dir/$sid.tmp" "$now_dir/$sid"
 else
   rm -f "$now_dir/$sid" 2>/dev/null
-  [ "$event" = "PostToolUse" ] && tool=""      # finished: back to thinking
 fi
 
 # Remember where this session's transcript lives (the app reads model + token usage from it).
@@ -83,10 +83,22 @@ if [ "$state" = "end" ]; then
 fi
 
 now=$(date +%s)
-pstate=""; psince=$now; pwork=$now
+pstate=""; psince=$now; pwork=$now; ptool=""; pstart=0
 if [ -f "$f" ]; then
-  read -r pstate psince pwork _rest < "$f"
+  read -r pstate psince pwork _up ptool pstart _rest < "$f"
 fi
+
+# The tool, when it started, and when it finished. A finished tool is kept (with its end time)
+# so the Touch Bar can still show it for a moment: most tools finish faster than it looks.
+tstart=0; tend=0
+if [ "$event" = "PreToolUse" ] && [ -n "$tool" ]; then
+  tstart=$now
+elif [ "$event" = "PostToolUse" ] && [ -n "$ptool" ] && [ "$ptool" != "-" ]; then
+  tool=$ptool; tstart=${pstart:-0}; tend=$now
+else
+  tool=""
+fi
+[ -z "$tool" ] && tool="-"
 
 since=$now; work=$now
 case "$state" in
@@ -100,5 +112,5 @@ case "$state" in
     ;;
 esac
 
-printf '%s %s %s %s %s\n' "$state" "$since" "$work" "$now" "$tool" > "$f.tmp" && mv -f "$f.tmp" "$f"
+printf '%s %s %s %s %s %s %s\n' "$state" "$since" "$work" "$now" "$tool" "$tstart" "$tend" > "$f.tmp" && mv -f "$f.tmp" "$f"
 exit 0

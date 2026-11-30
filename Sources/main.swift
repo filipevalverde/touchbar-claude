@@ -46,6 +46,7 @@ final class StatusModel {
     struct Session { var id: String; var state: String; var since: Double; var workStart: Double; var updated: Double; var tool: String }
 
     static let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/claudebar/sessions")
+    static let minToolShow: Double = 2       // seconds a tool stays on the bar, however quick it was
     static let doneHold: Double = 12         // "Done!": celebrate and wave the flag this long, then go back to idle
     static let staleWorking: Double = 20 * 60
 
@@ -98,10 +99,15 @@ final class StatusModel {
         for f in files where !f.hasPrefix(".") {
             let url = dir.appendingPathComponent(f)
             guard let s = try? String(contentsOf: url, encoding: .utf8) else { continue }
-            let parts = s.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: " ", maxSplits: 4).map(String.init)
+            let parts = s.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: " ").map(String.init)
             guard parts.count >= 4, let since = Double(parts[1]), let ws = Double(parts[2]), let up = Double(parts[3]) else { continue }
             if now - up > 12 * 3600 { try? fm.removeItem(at: url); continue }   // abandoned session
-            out.append(Session(id: f, state: parts[0], since: since, workStart: ws, updated: up, tool: parts.count > 4 ? parts[4] : ""))
+            // A finished tool still shows for a couple of seconds from its start (reads and searches
+            // often take a few milliseconds: too quick to see). "-" = no tool.
+            var tool = parts.count > 4 && parts[4] != "-" ? parts[4] : ""
+            let start = parts.count > 5 ? Double(parts[5]) ?? 0 : 0, end = parts.count > 6 ? Double(parts[6]) ?? 0 : 0
+            if end > 0, now - max(end, start + Self.minToolShow) > 0 { tool = "" }
+            out.append(Session(id: f, state: parts[0], since: since, workStart: ws, updated: up, tool: tool))
         }
         return out
     }
