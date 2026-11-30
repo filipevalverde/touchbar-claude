@@ -73,13 +73,8 @@ fi
 
 if [ "$state" = "end" ]; then
   rm -f "$f" "$HOME/.claude/claudebar/meta/$sid"
-  # Quit Touchbar Claude when the last Claude Code session closes.
-  # Skip /clear: it ends a session and starts a new one right away. Stay while the Claude app
-  # is open: Touchbar Claude follows its regular chats too.
-  reason=$(field reason); case "$reason" in *"Could not extract"*) reason="" ;; esac
-  if [ "$reason" != "clear" ] && [ -z "$(ls -A "$dir" 2>/dev/null)" ] && ! ps -Ao comm= 2>/dev/null | grep -q "/Claude.app/Contents/MacOS/Claude$"; then
-    pkill -x TouchbarClaude >/dev/null 2>&1
-  fi
+  # Touchbar Claude steps off the Touch Bar by itself once no session is left and the
+  # Claude app is closed, so nothing to do here.
   exit 0
 fi
 

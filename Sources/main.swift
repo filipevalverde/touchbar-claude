@@ -32,6 +32,13 @@ enum PrivateTouchBar {
         unsafeBitCast(method_getImplementation(m), to: F.self)(NSTouchBar.self, sel, bar, trayId.rawValue as NSString)
     }
 
+    static func dismiss(_ bar: NSTouchBar) {
+        let sel = NSSelectorFromString("dismissSystemModalTouchBar:")
+        guard let m = class_getClassMethod(NSTouchBar.self, sel) else { return }
+        typealias F = @convention(c) (AnyClass, Selector, NSTouchBar) -> Void
+        unsafeBitCast(method_getImplementation(m), to: F.self)(NSTouchBar.self, sel, bar)
+    }
+
     static func minimize(_ bar: NSTouchBar) {
         let sel = NSSelectorFromString("minimizeSystemModalTouchBar:")
         guard let m = class_getClassMethod(NSTouchBar.self, sel) else { return }
@@ -113,6 +120,9 @@ final class StatusModel {
         }
         return out
     }
+
+    /// Any Claude Code session going (from a terminal, an editor or the Claude app)?
+    static var anySessions: Bool { !readSessions().isEmpty }
 
     var working: [Session] {
         let now = Date().timeIntervalSince1970
@@ -749,10 +759,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
             guard let self, !self.steppedAside else { return }
             if self.keepShowing || (self.autoShow && m != .idle) { self.showBar() }
         }
-        model.tick()
-        showBar()
+        // Asleep (off the Touch Bar, no drawing) while neither the Claude app nor any Claude Code
+        // session is around. macOS says when Claude opens or quits; sessions are checked now and then.
+        for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
+            NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] n in
+                let app = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+                if app?.bundleIdentifier == ChatWatcher.bundleID { self?.updateDormant() }
+            }
+        }
+        updateDormant()
+    }
 
-        setFrameRate(20)
+    private(set) var dormant = false
+    private var dormantTimer: Timer?
+
+    private static var claudeAppOpen: Bool {
+        !NSRunningApplication.runningApplications(withBundleIdentifier: ChatWatcher.bundleID).isEmpty
+    }
+
+    /// Wakes him onto the Touch Bar when Claude is around, and puts him away when it isn't.
+    private func updateDormant() {
+        let away = !Self.claudeAppOpen && !StatusModel.anySessions
+        if away, !dormant || timer != nil {
+            dormant = true
+            timer?.invalidate(); timer = nil; fps = 0
+            PrivateTouchBar.dismiss(bar)
+            PrivateTouchBar.setControlStripPresence(trayId, false)
+            model.plant.save()
+            if dormantTimer == nil {                 // a Claude Code session in a terminal wakes him too
+                dormantTimer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in self?.updateDormant() }
+            }
+        } else if !away, dormant || timer == nil {
+            dormant = false
+            dormantTimer?.invalidate(); dormantTimer = nil
+            PrivateTouchBar.setControlStripPresence(trayId, true)
+            PrivateTouchBar.showCloseBox(false)
+            model.tick()
+            showBar()
+            setFrameRate(20)
+        }
     }
 
     /// 20 fps while the Touch Bar is lit (the pixel art steps anyway, and frames that come out
@@ -769,6 +814,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
 
     private func frame() {
         model.tick()
+        frameN += 1
+        if frameN % 40 == 0, !Self.claudeAppOpen, model.sessions.isEmpty { updateDormant(); return }  // last session closed
         checkScreenshot()
         if model.touchBarIsOff {                       // nothing on the bar to see: don't draw
             setFrameRate(2)
@@ -776,7 +823,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         }
         setFrameRate(20)
         fullView.renderFrame()
-        frameN += 1
         if frameN % 2 == 0 { trayView.renderFrame() }  // the minimized button is tiny: 10 fps is plenty
     }
 
@@ -859,6 +905,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
 }
 
 // `TouchbarClaude --version` style CLI flags are not needed; just run the app.
+// One copy at a time (the login item and Claude Code's hook can both start him).
+let me = ProcessInfo.processInfo.processIdentifier
+if NSRunningApplication.runningApplications(withBundleIdentifier: "com.touchbarclaude.app")
+    .contains(where: { $0.processIdentifier != me }) { exit(0) }
 let app = NSApplication.shared
 let delegate = AppDelegate()
 app.delegate = delegate

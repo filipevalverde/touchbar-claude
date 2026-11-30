@@ -114,9 +114,10 @@ fi
 step 4 "Connecting to Claude Code"
 if [ -n "$DEMO" ]; then fake 0.8
 else
-  (cd "$SRC" && ./install.sh --hooks-only >"$TMP/hooks.log" 2>&1) || { cat "$TMP/hooks.log"; fail "Couldn't install the hooks."; }
+  (cd "$SRC" && ./install.sh --hooks-only --login >"$TMP/hooks.log" 2>&1) || { cat "$TMP/hooks.log"; fail "Couldn't install the hooks."; }
 fi
 ok "Hooks added (your settings are backed up)"
+ok "Starts at login, and shows up whenever Claude is open"
 [ -z "$DEMO" ] && grep -q "already have a statusLine" "$TMP/hooks.log" && info "You already had a status line, so it was left alone."
 
 if [ -n "${TBC_NO_LAUNCH:-}" ]; then

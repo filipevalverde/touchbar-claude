@@ -1,11 +1,13 @@
 #!/bin/sh
 # Builds Touchbar Claude, installs the Claude Code hooks, and (optionally) starts it at login.
 #   ./install.sh            build + hooks + launch
-#   ./install.sh --login    also start Touchbar Claude automatically when you log in
+#   ./install.sh --login    also start Touchbar Claude when you log in (he stays off the Touch Bar
+#                           until you open the Claude app or start a Claude Code session)
 #   ./install.sh --uninstall
-#   ./install.sh --hooks-only   just (re)install the Claude Code hooks (used by setup.sh)
+#   ./install.sh --hooks-only [--login]   just (re)install the hooks (used by setup.sh)
 set -e
 cd "$(dirname "$0")"
+LOGIN=""; case " $* " in *" --login "*) LOGIN=1 ;; esac
 HOOK_DIR="$HOME/.claude/claudebar"
 SETTINGS="$HOME/.claude/settings.json"
 AGENT="$HOME/Library/LaunchAgents/com.touchbarclaude.app.plist"
@@ -70,7 +72,7 @@ json.dump(s, open(p, "w"), indent=2)
 print("Hooks installed in", p)
 PY
 
-if [ "$1" = "--login" ]; then
+if [ -n "$LOGIN" ]; then
   mkdir -p "$HOME/Library/LaunchAgents"
   cat > "$AGENT" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -83,7 +85,7 @@ if [ "$1" = "--login" ]; then
 PLIST
   launchctl unload "$AGENT" 2>/dev/null || true
   launchctl load "$AGENT"
-  echo "Touchbar Claude will start at login."
+  echo "Touchbar Claude will start at login (and show up whenever Claude is open)."
 fi
 
 [ "$1" = "--hooks-only" ] && exit 0
