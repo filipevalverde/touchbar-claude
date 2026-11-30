@@ -263,7 +263,7 @@ private func activityPose(_ a: Activity, _ t: Double) -> Pose {
     case .bash: return bashPose(t)
     case .web: return webPose(t)
     case .plan: return planPose(t)
-    case .tool: return toolPose(t)
+    case .tool: return toolboxPose(t)
     }
 }
 
@@ -344,12 +344,22 @@ private func planPose(_ t: Double) -> Pose {
 }
 
 /// Twists a wrench.
-private func toolPose(_ t: Double) -> Pose {
+// Toolbox: reaches into a toolbox beside him, pulls out a tool (a different one each time),
+// works with it for a bit, then puts it back.
+let toolboxPeriod = 3.0
+private func toolboxPose(_ t: Double) -> Pose {
     var p = Pose()
     breathe(&p, t); blink(&p, t)
-    p.eyes = .focused; p.eyeDX = 3
-    p.rArm.dy = -4; p.rArm.rot = CGFloat(-20 + 25 * sin(t * 6))
-    p.bodyRot = CGFloat(1.2 * sin(t * 6))
+    let u = fmod(t, toolboxPeriod)
+    let reach = min(power2InOut(seg(u, 0, 0.45)), 1 - power2InOut(seg(u, 0.55, 0.85)))
+              + min(power2InOut(seg(u, 2.4, 2.65)), 1 - power2InOut(seg(u, 2.75, 3.0)))
+    let use = min(power2InOut(seg(u, 0.85, 1.05)), 1 - power2InOut(seg(u, 2.2, 2.4)))
+    let w = CGFloat(sin((u - 0.85) * 13))
+    p.rArm.dx = CGFloat(15 * reach); p.rArm.dy = CGFloat(34 * reach) - 6 * CGFloat(use)
+    p.rArm.rot = CGFloat(25 * reach) + (-12 + 14 * w) * CGFloat(use)
+    p.bodyRot = CGFloat(4 * reach) + 0.8 * w * CGFloat(use)
+    p.eyeDX = 3; p.eyeDY = CGFloat(4 * reach)
+    if use > 0.5 { p.eyes = .focused }
     return p
 }
 
@@ -1294,7 +1304,11 @@ enum Renderer {
         case .web: drawMascot(c, p, bodyProp: { c in popIn(c, a, at: CGPoint(x: 53, y: 18)) { c in drawBinoculars(c, p, t) } })
         case .plan: drawMascot(c, p, prop: { c in popIn(c, a, at: hand) { c in drawPencil(c) } },
                                bodyProp: { c in popIn(c, a, at: front) { c in drawClipboard(c, t) } })
-        case .tool: drawMascot(c, p, prop: { c in popIn(c, a, at: hand) { c in drawWrench(c) } })
+        case .tool:                                              // a different tool from the box each round
+            let u = fmod(t, toolboxPeriod), kind = Int(t / toolboxPeriod) % 3
+            let holding = u > 0.5 && u < 2.75                        // out of the box
+            drawMascot(c, p, prop: { c in guard holding else { return }; popIn(c, a, at: hand) { c in drawHandTool(c, kind) } })
+            if !compact { riseIn(c, a) { c in drawToolbox(c) } }       // in front, so his hand goes in
         }
     }
 
@@ -1436,10 +1450,35 @@ enum Renderer {
         }
     }
 
-    private static func drawWrench(_ c: CGContext) {
-        fill(c, C.steel, CGRect(x: 104, y: 8, width: 5, height: 24))       // handle
-        fill(c, C.steel, CGRect(x: 99, y: 0, width: 15, height: 9))        // head
-        fill(c, C.ink, CGRect(x: 104, y: -1, width: 5, height: 5))         // open jaw
+    /// Red toolbox on the floor to his right (world space).
+    private static func drawToolbox(_ c: CGContext) {
+        fill(c, C.steelDark, CGRect(x: 119, y: 62, width: 3, height: 9))          // handle
+        fill(c, C.steelDark, CGRect(x: 131, y: 62, width: 3, height: 9))
+        fill(c, C.steelDark, CGRect(x: 119, y: 62, width: 15, height: 3))
+        fill(c, C.tulip, CGRect(x: 109, y: 70, width: 35, height: 16))           // box
+        fill(c, C.tulipDark, CGRect(x: 109, y: 70, width: 35, height: 4))        // lid
+        fill(c, C.steel, CGRect(x: 124, y: 76, width: 5, height: 3))             // latch
+    }
+
+    /// The tool he pulled out (arm space, held up in his right hand): wrench, screwdriver or pliers.
+    private static func drawHandTool(_ c: CGContext, _ kind: Int) {
+        switch kind {
+        case 0:                                                                 // wrench
+            fill(c, C.steel, CGRect(x: 104, y: 9, width: 5, height: 24))
+            fill(c, C.steel, CGRect(x: 98, y: -3, width: 17, height: 12))
+            fill(c, C.ink, CGRect(x: 103, y: -3, width: 7, height: 6))             // open jaw
+        case 1:                                                                 // screwdriver
+            fill(c, C.gold, CGRect(x: 101, y: 17, width: 11, height: 16))
+            fill(c, C.wood, CGRect(x: 101, y: 21, width: 11, height: 2))
+            fill(c, C.steel, CGRect(x: 105, y: 0, width: 3, height: 17))
+            fill(c, C.steelDark, CGRect(x: 105, y: -2, width: 3, height: 2))
+        default:                                                                // pliers
+            fill(c, C.tulip, CGRect(x: 99, y: 18, width: 4, height: 15))
+            fill(c, C.tulip, CGRect(x: 110, y: 18, width: 4, height: 15))
+            fill(c, C.steel, CGRect(x: 101, y: 12, width: 11, height: 6))
+            fill(c, C.steel, CGRect(x: 103, y: 0, width: 3, height: 12))
+            fill(c, C.steel, CGRect(x: 107, y: 0, width: 3, height: 12))
+        }
     }
 
     /// A mini Clawd hammering beside him (subagent at work), half a beat out of step.
