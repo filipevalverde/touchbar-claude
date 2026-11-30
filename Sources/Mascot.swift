@@ -921,6 +921,11 @@ enum Renderer {
     /// Where he was standing in idle, and the idle → something-else change, so he can walk home
     /// instead of teleporting when Claude starts working (or asks, or finishes) while he's off to the side.
     private static var lastIdleGX: CGFloat = 0
+    // Idle timing, for tools/make-readme-gifs.
+    static let idleHalfCycle = idleCycleHalf
+    static let walkVariantStart = actSlot + restDuration
+    static let walkVariantLength = variantDuration
+
     private static var lastMood: Mood = .idle
     private static var walkFromGX: CGFloat = 0
 

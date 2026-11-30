@@ -2,18 +2,18 @@
 
 A little Claude on your MacBook Touch Bar that shows what Claude Code is doing.
 
-![Clawd on the Touch Bar, running a command](docs/images/hero.png)
+![Clawd on the Touch Bar, running a command](docs/images/hero.gif)
 
 ## What it shows
 
-![Searching, needs you, done, and the details view](docs/images/status.png)
+![Searching, needs you, done, and the details view](docs/images/status.gif)
 
 - **Working:** he acts out what Claude is doing, with the same text the app shows.
 - **Needs you:** Claude's choices appear as buttons. Tap one to answer.
 - **Done:** a quick celebration and a flag.
 - **Details:** model, plus your 5-hour and weekly limits. Bars turn yellow or red if you're on pace to run out.
 
-![Thinking, reading, searching, editing, commands, web, subagent, planning](docs/images/working.png)
+![Thinking, reading, searching, editing, commands, web, subagent, planning, other tools](docs/images/working.gif)
 
 He also follows regular chats in the Claude desktop app: he thinks while Claude replies and waves his flag when it's done. This uses the Accessibility permission, and only looks for Claude's stop button, never your messages.
 
@@ -25,13 +25,13 @@ He hangs out, and every so often does something.
 
 His plant is a new one each day. It starts as a sprout and grows while you're at your Mac with Claude open, blooming after about a usual day's work.
 
-![Idle animations](docs/images/idle.png)
+![Idle animations](docs/images/idle.gif)
 
 ## When the Touch Bar dims
 
 He switches the lamp off to save the screen. If Claude is working, he keeps going in the dark. Otherwise, he goes to bed. Touch your Mac and he switches the light back on.
 
-![Lamp and bedtime](docs/images/night.png)
+![Lamp off while working, bedtime while idle, and waking up](docs/images/night.gif)
 
 ## Install
 
