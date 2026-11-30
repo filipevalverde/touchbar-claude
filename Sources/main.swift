@@ -266,16 +266,41 @@ final class StatusModel {
         return idleCache.idle
     }
 
+    /// Which kind of input was most recent, and which app is in front (for the sleep log).
+    private static func whatWoke() -> String {
+        let kinds: [(String, CGEventType)] = [("key", .keyDown), ("modifier key", .flagsChanged), ("mouse move", .mouseMoved),
+            ("click", .leftMouseDown), ("right click", .rightMouseDown), ("scroll/trackpad", .scrollWheel),
+            ("drag", .leftMouseDragged), ("system key (brightness/volume/Touch Bar)", CGEventType(rawValue: 14)!),
+            ("gesture", CGEventType(rawValue: 29)!)]
+        let ages = kinds.map { ($0.0, CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: $0.1)) }
+        let newest = ages.min { $0.1 < $1.1 }!
+        let front = NSWorkspace.shared.frontmostApplication?.localizedName ?? "?"
+        return String(format: "%@ %.1f s ago; front app %@", newest.0, newest.1, front)
+    }
+
+    /// A short record of falling asleep and waking (no keystrokes, just the kind of input).
+    static func sleepLog(_ line: String) {
+        let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/claudebar/sleep-log.txt")
+        let stamp = ISO8601DateFormatter().string(from: Date())
+        let data = Data("\(stamp)  \(line)\n".utf8)
+        if let h = try? FileHandle(forWritingTo: url) { h.seekToEndOfFile(); h.write(data); try? h.close() }
+        else { try? data.write(to: url) }
+    }
+
     /// The Touch Bar's display is off (it powers down ~75 s after the last keyboard/trackpad input).
     var touchBarIsOff: Bool { preview == nil && idleSeconds() >= 77 }
 
     private func updateSleep() {
         let now = CACurrentMediaTime()
         if preview == nil, idleSeconds() >= sleepAfter {
-            if sleepBeganAt == nil { sleepBeganAt = now - (idleSeconds() - sleepAfter) }
+            if sleepBeganAt == nil {
+                sleepBeganAt = now - (idleSeconds() - sleepAfter)
+                Self.sleepLog("asleep (idle \(Int(idleSeconds())) s, mood \(mood))")
+            }
         } else if let began = sleepBeganAt {
             sleepBeganAt = nil
             wokeAt = now
+            Self.sleepLog("woke after \(Int(now - began)) s asleep: \(Self.whatWoke())")
             // Idle: he walked home to sleep, so start his routine fresh from there.
             // Other moods: resume the animation where it paused.
             // Working: he kept working through the dim (lamp off), so his clock never paused.
@@ -607,21 +632,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
     private static let screenshotApps: Set<String> = ["com.apple.screencaptureui", "com.apple.screencapture", "com.apple.Screenshot"]
 
     /// Checks window owners only (no window titles or contents, so no Screen Recording permission).
-    private static func screenshotOnScreen() -> Bool {
-        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return false }
-        return list.contains { w in
+    private static func systemUIOnScreen() -> (screenshot: Bool, spotlight: Bool) {
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return (false, false) }
+        var shot = false, spot = false
+        for w in list {
             let name = (w[kCGWindowOwnerName as String] as? String ?? "").lowercased()
-            if name.contains("screencapture") || name == "screenshot" { return true }
-            guard let pid = w[kCGWindowOwnerPID as String] as? pid_t else { return false }
-            return screenshotApps.contains(NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? "")
+            if name == "spotlight" { spot = true; continue }
+            if name.contains("screencapture") || name == "screenshot" { shot = true; continue }
+            guard let pid = w[kCGWindowOwnerPID as String] as? pid_t,
+                  let id = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier else { continue }
+            if screenshotApps.contains(id) { shot = true }
+            if id == "com.apple.Spotlight" { spot = true }
         }
+        return (shot, spot)
+    }
+
+    /// Spotlight (⌘Space) takes over the Touch Bar and dismisses his bar, though it shows nothing
+    /// there itself. So once it's up he comes right back, and again after it closes.
+    private var spotlightUp = false
+    private func spotlightChanged(_ up: Bool) {
+        guard up != spotlightUp else { return }
+        spotlightUp = up
+        guard keepShowing, !steppedAside else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in self?.showBar() }
     }
 
     private func checkScreenshot() {
         let now = CACurrentMediaTime()
         guard now - lastScreenshotCheck > 1 else { return }     // listing windows isn't free
         lastScreenshotCheck = now
-        let on = Self.screenshotOnScreen()
+        let ui = Self.systemUIOnScreen()
+        spotlightChanged(ui.spotlight)
+        let on = ui.screenshot
         if on, !steppedAside {
             steppedAside = true
             PrivateTouchBar.minimize(bar)
@@ -645,6 +687,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         UsageFetcher.shared.start()
         Answerer.logTrust()
         SetupStatus.start()
+        for (name, up) in [(NSWorkspace.didActivateApplicationNotification, true), (NSWorkspace.didDeactivateApplicationNotification, false)] {
+            NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] n in
+                let app = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+                if app?.bundleIdentifier == "com.apple.Spotlight" { self?.spotlightChanged(up) }
+            }
+        }
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification,
                                                           object: nil, queue: .main) { _ in UsageFetcher.shared.fetch() }
         let titleFont = NSFont.systemFont(ofSize: 14, weight: .semibold)
