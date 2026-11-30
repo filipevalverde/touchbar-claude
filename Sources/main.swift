@@ -629,6 +629,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
     /// the bar steps aside so the Touch Bar shows the screenshot controls (Cancel, Options...).
     private var steppedAside = false
     private var lastScreenshotCheck = 0.0
+    private static let spotlightApps: Set<String> = ["com.apple.Spotlight", "com.apple.campo"]
     private static let screenshotApps: Set<String> = ["com.apple.screencaptureui", "com.apple.screencapture", "com.apple.Screenshot"]
 
     /// Checks window owners only (no window titles or contents, so no Screen Recording permission).
@@ -637,12 +638,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         var shot = false, spot = false
         for w in list {
             let name = (w[kCGWindowOwnerName as String] as? String ?? "").lowercased()
-            if name == "spotlight" { spot = true; continue }
+            if name == "spotlight" || name == "siri" { spot = true; continue }   // macOS 26+: Spotlight's window is Siri's
             if name.contains("screencapture") || name == "screenshot" { shot = true; continue }
             guard let pid = w[kCGWindowOwnerPID as String] as? pid_t,
                   let id = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier else { continue }
             if screenshotApps.contains(id) { shot = true }
-            if id == "com.apple.Spotlight" { spot = true }
+            if spotlightApps.contains(id) { spot = true }
         }
         return (shot, spot)
     }
@@ -659,7 +660,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
 
     private func checkScreenshot() {
         let now = CACurrentMediaTime()
-        guard now - lastScreenshotCheck > 1 else { return }     // listing windows isn't free
+        guard now - lastScreenshotCheck > 0.5 else { return }   // listing windows isn't free
         lastScreenshotCheck = now
         let ui = Self.systemUIOnScreen()
         spotlightChanged(ui.spotlight)
@@ -690,7 +691,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         for (name, up) in [(NSWorkspace.didActivateApplicationNotification, true), (NSWorkspace.didDeactivateApplicationNotification, false)] {
             NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] n in
                 let app = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
-                if app?.bundleIdentifier == "com.apple.Spotlight" { self?.spotlightChanged(up) }
+                if Self.spotlightApps.contains(app?.bundleIdentifier ?? "") { self?.spotlightChanged(up) }
             }
         }
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification,
