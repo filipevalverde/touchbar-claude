@@ -104,6 +104,7 @@ final class StatusModel {
         mood = m
         idleSeed = Int.random(in: 0..<1_000_000)       // a different mix of idle acts each time
         ideaIntro = m == .done && currentTool == ""     // finished while thinking: lightbulb, then celebrate
+        if m != .working { toolQueue = [] }
         animStart = CACurrentMediaTime()
         onMoodChange?(m)
     }
@@ -361,9 +362,28 @@ final class StatusModel {
 
     private var currentTool = "", prevTool = "", toolChangedAt: Double = -100
 
+    /// Each activity he acts out gets some airtime before the next one, so a quick
+    /// thinking → tool → editing run doesn't just flash the toolbox. Changes wait in a short
+    /// queue; quick "thinking" gaps between two tools are skipped, and if Claude gets far ahead
+    /// he skips the middle ones so he never lags more than a couple of activities behind.
+    static let airtime: Double = 2.2, thinkingAirtime: Double = 0.8
+    private var toolQueue: [String] = []
+
     private func noteTool(_ tool: String) {
-        guard tool != currentTool else { return }
-        prevTool = currentTool; currentTool = tool; toolChangedAt = CACurrentMediaTime()
+        let now = CACurrentMediaTime()
+        let last = toolQueue.last ?? currentTool
+        if activity(for: tool) == activity(for: last) {
+            if toolQueue.isEmpty { currentTool = tool } else { toolQueue[toolQueue.count - 1] = tool }
+        } else {
+            if let q = toolQueue.last, q == "", tool != "" { toolQueue.removeLast() }   // skip a blip of thinking
+            if activity(for: tool) != activity(for: toolQueue.last ?? currentTool) { toolQueue.append(tool) }
+            if toolQueue.count > 2 { toolQueue.removeFirst(toolQueue.count - 2) }
+        }
+        guard let next = toolQueue.first else { return }
+        let hold = currentTool == "" ? Self.thinkingAirtime : Self.airtime
+        guard now - toolChangedAt >= hold else { return }
+        toolQueue.removeFirst()
+        prevTool = currentTool; currentTool = next; toolChangedAt = now
     }
 
     private func awakeScene() -> Scene {
@@ -401,6 +421,7 @@ final class StatusModel {
             // finishes (nothing running = Claude is thinking), so this keeps up in real time.
             let tool = isPreview ? "Edit" : (w.first?.tool ?? "")
             noteTool(tool)
+            let shown = isPreview ? tool : currentTool
             var sub: String
             if let s = w.first, !isPreview {
                 sub = "\(Self.describe(tool, Self.nowDetails(s.id))) · \(Self.duration(now - s.workStart))"
@@ -413,7 +434,7 @@ final class StatusModel {
             let verb = SpinnerVerbs.all[(seed + Int(t / 3.2) * 11) % SpinnerVerbs.all.count]  // 11 is coprime with the count, so every verb comes up
             // He acts out what Claude is doing, so no spinner verb: just what and how long.
             var sc = Scene(mood: .working, t: t, title: isPreview ? verb + dots : "", subtitle: sub)
-            sc.tool = tool; sc.prevTool = prevTool; sc.toolT = CACurrentMediaTime() - toolChangedAt
+            sc.tool = shown; sc.prevTool = prevTool; sc.toolT = CACurrentMediaTime() - toolChangedAt
             return sc
         case .done:
             var sub = "All finished"
