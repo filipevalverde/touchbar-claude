@@ -555,7 +555,12 @@ final class MascotView: NSView {
         CATransaction.commit()
     }
 
+    /// The grey of the system's control-strip buttons (brightness, volume...). Without it the
+    /// minimized button shows the darker strip behind them.
+    static let buttonGrey = CGColor(srgbRed: 70 / 255, green: 70 / 255, blue: 70 / 255, alpha: 1)
+
     private func drawContent(_ c: CGContext) {
+        if compact { c.setFillColor(Self.buttonGrey); c.fill(bounds) }
         let scene = model.scene()
         guard !compact, showingDetails else { Renderer.draw(c, bounds: bounds, scene: scene, compact: compact); return }
         Renderer.pillRects = []                                   // no pills while the details view is up
